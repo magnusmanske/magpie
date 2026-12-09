@@ -14,6 +14,7 @@ axum-extra = { version = "0.12", features = ["cookie-private"] }
 clap = { version = "4", features = ["derive", "env"] }
 include_dir = "0.7"
 mediawiki_upload = { version = "0.1.2", features = ["wikimedia"] }
+mimalloc = { version = "0.1", features = ["secure"] }
 mime_guess = "2"
 percent-encoding = "2"
 regex = "1"
