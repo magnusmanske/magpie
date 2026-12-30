@@ -176,14 +176,10 @@ pub async fn build(
             if catalog.helper.deprecated_licenses.contains(&template) {
                 keep.push(template);
             } else if self_params.contains(&template) || template == "Self" || template == "Self2" {
-                let lower = template.to_lowercase();
                 if let Some(permission_text) = catalog.helper.permission_texts.get(&template) {
                     is_good = true;
                     permission.insert(permission_text.clone(), permission_text.clone());
-                } else if catalog.common.good_templates.contains(&lower)
-                    || lower.starts_with("cc")
-                    || lower.starts_with("pd")
-                {
+                } else if is_good_template(catalog, &template) {
                     let upper = template.to_uppercase();
                     permission.insert(upper.clone(), upper);
                     is_good = true;
@@ -210,7 +206,6 @@ pub async fn build(
         {
             continue;
         }
-        let lower = template.to_lowercase();
         let title = format!("Template:{}", upper_first(&template));
 
         // The parameters as they stood in the original text.
@@ -251,10 +246,7 @@ pub async fn build(
         {
             permission.insert(permission_text.clone(), permission_text.clone());
             is_good = true;
-        } else if catalog.common.good_templates.contains(&lower)
-            || lower.starts_with("cc")
-            || lower.starts_with("pd")
-        {
+        } else if is_good_template(catalog, &template) {
             permission.insert(upper.clone(), upper);
             is_good = true;
         }
@@ -712,6 +704,13 @@ fn remove_image_namespace(catalog: &Catalog, image: &str) -> String {
             .map_or_else(|| image.to_string(), |(_, rest)| rest.to_string());
     }
     image.to_string()
+}
+
+fn is_good_template(catalog: &Catalog, template: &str) -> bool {
+    let lower = template.to_lowercase();
+    catalog.common.good_templates.contains(&lower)
+        || lower.starts_with("cc")
+        || lower.starts_with("pd")
 }
 
 fn fix_self_template(catalog: &Catalog, template: &str, text: &str) -> String {
