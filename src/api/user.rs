@@ -174,13 +174,15 @@ impl User<'_> {
             )
         })?;
 
-        let upload_request = UploadRequest::new(name)
+        let mut upload_request = UploadRequest::new(name)
             .text(request.desc.trim())
             .comment(request.comment.trim())
-            .ignore_warnings(request.ignore_warnings())
             .blocking_warnings(request.blocking_warnings())
             .tags(request.change_tags())
             .chunk_size(self.state.config.chunk_size);
+        if request.ignore_warnings() {
+            upload_request = upload_request.ignore_warnings();
+        }
         let uploader = Uploader::new(
             &self.api_url,
             crate::state::USER_AGENT,
