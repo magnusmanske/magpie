@@ -36,6 +36,31 @@ pub async fn build(
     project: &str,
     categories: Categories,
 ) -> Result<UploadText, String> {
+    build_with(
+        catalog,
+        source,
+        image,
+        language,
+        project,
+        categories,
+        |titles| async move { existing_templates(http, &titles).await },
+    )
+    .await
+}
+
+async fn build_with<C, Fut>(
+    catalog: &Catalog,
+    source: &SourceInfo,
+    image: &str,
+    language: &str,
+    project: &str,
+    categories: Categories,
+    existing_templates: C,
+) -> Result<UploadText, String>
+where
+    C: FnOnce(Vec<String>) -> Fut,
+    Fut: Future<Output = HashSet<String>>,
+{
     let image = remove_image_namespace(catalog, image);
     let language2 = if language.is_empty() && project == "wikisource" {
         project.to_string()
@@ -300,7 +325,7 @@ pub async fn build(
 
     // Which of these license templates exist on Commons?
     let candidates: Vec<String> = licenses.values().cloned().collect();
-    let existing = existing_templates(http, &candidates).await;
+    let existing = existing_templates(candidates.clone()).await;
     let mut licenses2: Vec<String> = candidates
         .into_iter()
         .filter(|title| existing.contains(&normalise_title(title)))
@@ -1035,6 +1060,981 @@ fn replace_regex(text: &str, pattern: &str, replacement: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commonshelper::source::Revision;
+    use std::future::ready;
+
+    fn source_with(text: &str, templates: &[&str], categories: &[&str]) -> SourceInfo {
+        SourceInfo {
+            exists: true,
+            text: text.to_string(),
+            templates: templates.iter().map(|s| (*s).to_string()).collect(),
+            categories: categories.iter().map(|s| (*s).to_string()).collect(),
+            history: Vec::new(),
+        }
+    }
+
+    fn revision(timestamp: &str, user: &str, comment: &str) -> Revision {
+        Revision {
+            timestamp: timestamp.to_string(),
+            user: user.to_string(),
+            comment: comment.to_string(),
+            width: 100,
+            height: 200,
+            size: 300,
+            url: String::new(),
+        }
+    }
+
+    async fn run_with(
+        source: &SourceInfo,
+        language: &str,
+        project: &str,
+        categories: Categories,
+        existing: &[&str],
+    ) -> Result<UploadText, String> {
+        let catalog = Catalog::load().unwrap();
+        let existing: HashSet<String> = existing.iter().map(|s| (*s).to_string()).collect();
+        build_with(
+            &catalog,
+            source,
+            "File:Test.jpg",
+            language,
+            project,
+            categories,
+            |_| ready(existing.clone()),
+        )
+        .await
+    }
+
+    async fn run(
+        source: &SourceInfo,
+        language: &str,
+        project: &str,
+        categories: Categories,
+    ) -> Result<UploadText, String> {
+        run_with(source, language, project, categories, &[]).await
+    }
+
+    async fn run_named(
+        source: &SourceInfo,
+        image: &str,
+        language: &str,
+        project: &str,
+        categories: Categories,
+        existing: &[&str],
+    ) -> Result<UploadText, String> {
+        let catalog = Catalog::load().unwrap();
+        let existing: HashSet<String> = existing.iter().map(|s| (*s).to_string()).collect();
+        build_with(
+            &catalog,
+            source,
+            image,
+            language,
+            project,
+            categories,
+            |_| ready(existing.clone()),
+        )
+        .await
+    }
+
+    fn assert_contains(text: &str, needle: &str) {
+        assert!(text.contains(needle), "expected {needle:?} in:\n{text}");
+    }
+
+    #[tokio::test]
+    async fn full_build_matches_expected_page() {
+        let mut source = source_with("A house [[Foo|label]]", &[], &[]);
+        source.history = vec![
+            revision("2020-01-02T03:04:05Z", "New User", "first upload\nline2"),
+            revision("2019-05-06T07:08:09Z", "Old User", "original"),
+        ];
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        let expected = concat!(
+            "\n== {{int:filedesc}} ==\n",
+            "{{Information\n",
+            "|Description={{en|A house [[:en:Foo|label]]}}\n",
+            "|Source={{transferred from|en.wikipedia}}\n",
+            "|Date=2019-05-06 (first version); 2020-01-02 (last version)\n",
+            "|Author={{Original uploader|Old User|wikipedia|en}}.\n",
+            "Later version(s) were uploaded by [[:en:User:New User|New User]] at [https://en.wikipedia.org en.wikipedia].\n",
+            "|Permission=''See license section.''\n",
+            "|other_versions=\n",
+            "}}\n",
+            "\n== {{int:license-header}} ==\n",
+            "\n",
+            "\n== {{Original upload log}} ==\n",
+            "{{original description|en.wikipedia|Test.jpg}}\n",
+            "{| class=\"wikitable filehistory\"\n",
+            "! {{int:filehist-datetime}} !! {{int:filehist-dimensions}} !! {{int:filehist-user}} !! {{int:filehist-comment}}\n",
+            "|-\n",
+            "| 2020-01-02 03:04 || 100&times;200&times; (300 bytes) || [[:en:User:New User|New User]] || ''<nowiki>first upload line2</nowiki>''\n",
+            "|-\n",
+            "| 2019-05-06 07:08 || 100&times;200&times; (300 bytes) || [[:en:User:Old User|Old User]] || ''<nowiki>original</nowiki>''\n",
+            "|}\n",
+            "__NOTOC__\n",
+            "\n{{subst:Unc}} <!-- Remove this line once you have added categories -->",
+        );
+        assert_eq!(built.text, expected);
+        assert!(!built.is_good);
+        assert!(built.warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn single_revision_uses_the_original_upload_date_template() {
+        let mut source = source_with("body", &[], &[]);
+        source.history = vec![revision("2020-01-02T03:04:05Z", "Alice", "note")];
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Date={{Original upload date|2020-01-02}}\n");
+        assert_contains(
+            &built.text,
+            "|Author={{Original uploader|Alice|wikipedia|en}}\n",
+        );
+        assert_contains(&built.text, "| 2020-01-02 03:04 || ");
+        assert!(!built.text.contains("Later version"));
+    }
+
+    #[tokio::test]
+    async fn later_uploaders_are_listed_once_and_log_rows_are_sorted() {
+        let mut source = source_with("body", &[], &[]);
+        source.history = vec![
+            revision("2020-01-02T03:04:05Z", "Alice", "newest"),
+            revision("2019-01-02T03:04:05Z", "Bob", "middle"),
+            revision("2018-01-02T03:04:05Z", "Alice", "oldest"),
+        ];
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "|Author={{Original uploader|Alice|wikipedia|en}}.\nLater version(s) were uploaded by [[:en:User:Bob|Bob]] at [https://en.wikipedia.org en.wikipedia].\n",
+        );
+        let newest = built.text.find("| 2020-01-02 03:04 ").unwrap();
+        let middle = built.text.find("| 2019-01-02 03:04 ").unwrap();
+        let oldest = built.text.find("| 2018-01-02 03:04 ").unwrap();
+        assert!(newest < middle);
+        assert!(middle < oldest);
+    }
+
+    #[tokio::test]
+    async fn image_titles_lose_their_namespace_and_are_url_encoded() {
+        let source = source_with("body", &[], &[]);
+        let built = run_named(
+            &source,
+            "File:My File.jpg",
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "{{original description|en.wikipedia|My%20File.jpg}}",
+        );
+    }
+
+    #[tokio::test]
+    async fn non_wikipedia_projects_prefix_links_with_project_and_language() {
+        let mut source = source_with("[[Foo]]", &[], &[]);
+        source.history = vec![revision("2020-01-02T03:04:05Z", "Bob", "note")];
+        let built = run(&source, "de", "wiktionary", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{de|[[:wiktionary:de:Foo|]]}}\n");
+        assert_contains(&built.text, "|Source={{transferred from|de.wiktionary}}\n");
+        assert_contains(&built.text, "[[:wiktionary:de:User:Bob|Bob]]");
+    }
+
+    #[tokio::test]
+    async fn wikisource_with_empty_language_uses_the_project_as_interwiki() {
+        let source = source_with("[[Foo]]", &[], &[]);
+        let built = run(&source, "", "wikisource", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description=[[:wikisource:Foo|]]\n");
+        assert_contains(&built.text, "|Source={{transferred from|.wikisource}}\n");
+        assert!(!built.text.contains("|Description={{|"));
+    }
+
+    #[tokio::test]
+    async fn info_template_fields_are_mapped_into_the_page() {
+        let source = source_with(
+            "{{Information\n|Description=Ein Haus\n|Source=[http://example.com src]\n|Date=2020\n|Author=[[User:Me|Me]]\n|Permission=OK\n|other_versions=v1\n}}\nRest text",
+            &[],
+            &[],
+        );
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "|Description={{en|Ein Haus<br/>\nRest text}}\n",
+        );
+        assert_contains(
+            &built.text,
+            "|Source={{transferred from|en.wikipedia}}<br/>\n(Original text : ''[http://example.com src]'')\n",
+        );
+        assert_contains(
+            &built.text,
+            "|Date=2020<br/>\n({{Original upload date|}})\n",
+        );
+        assert_contains(
+            &built.text,
+            "|Author=[[:en:User:Me|Me]].\n{{Original uploader||wikipedia|en}}\n",
+        );
+        assert_contains(&built.text, "|Permission=OK\n");
+        assert_contains(&built.text, "|other_versions=v1\n");
+    }
+
+    #[tokio::test]
+    async fn localized_info_template_keys_are_mapped() {
+        let source = source_with(
+            "{{Popis souboru\n|popis=Popis souboru\n|zdroj=Zdroj\n|autor=Autor\n|datum=Datum\n|povolení=Povolení\n|jiné verze=Verze\n}}",
+            &[],
+            &[],
+        );
+        let built = run(&source, "cs", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{cs|Popis souboru}}\n");
+        assert_contains(
+            &built.text,
+            "|Source={{transferred from|cs.wikipedia}}<br/>\n(Original text : ''Zdroj'')\n",
+        );
+        assert_contains(
+            &built.text,
+            "|Date=Datum<br/>\n({{Original upload date|}})\n",
+        );
+        assert_contains(
+            &built.text,
+            "|Author=Autor.\n{{Original uploader||wikipedia|cs}}\n",
+        );
+        assert_contains(&built.text, "|Permission=Povolení\n");
+        assert_contains(&built.text, "|other_versions=Verze\n");
+    }
+
+    #[tokio::test]
+    async fn info_template_continuation_lines_and_unclosed_bodies_are_preserved() {
+        let source = source_with(
+            "{{Information\n|Description=Line1\nLine2\n|Source=Missing close\n",
+            &[],
+            &[],
+        );
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|Line1\nLine2}}\n");
+        assert_contains(&built.text, "|Source={{transferred from|en.wikipedia}}\n");
+    }
+
+    #[tokio::test]
+    async fn german_free_text_is_not_parsed_when_an_info_template_name_is_known() {
+        let source = source_with("Beschreibung: Ein Haus", &[], &[]);
+        let built = run(&source, "de", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{de|Beschreibung: Ein Haus}}\n");
+        assert_contains(&built.text, "|Source={{transferred from|de.wikipedia}}\n");
+    }
+
+    #[tokio::test]
+    async fn already_wrapped_descriptions_are_not_wrapped_again() {
+        let source = source_with("{{en|already there}}", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|already there}}\n");
+    }
+
+    #[tokio::test]
+    async fn headings_around_the_description_are_removed() {
+        let source = source_with("== A ==\n== B ==\nbody\n== C ==", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|body}}\n");
+    }
+
+    #[tokio::test]
+    async fn list_shaped_descriptions_are_trimmed_before_wrapping() {
+        let source = source_with("* item", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|* item}}\n");
+
+        let source = source_with("# item", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|# item}}\n");
+    }
+
+    #[tokio::test]
+    async fn bad_headings_are_removed_case_insensitively() {
+        let source = source_with("body\n== Licensing ==\nmore\n= LIZENZ =", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|body\nmore}}\n");
+    }
+
+    #[tokio::test]
+    async fn now_commons_prefix_is_removed() {
+        let source = source_with("{{NowCommons|File:X}}\nbody", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|body}}\n");
+
+        let source = source_with("{{NowCommons|File:X}}", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "|Description={{en|''no original description''}}\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn confirmed_move_template_is_removed() {
+        let source = source_with(
+            "before {{nach commons verschieben (bestätigt)|x|y}} after",
+            &[],
+            &[],
+        );
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|before  after}}\n");
+
+        let source = source_with("before {{Nach Commons verschieben (bestätigt)|x", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "|Description={{en|before {{Nach Commons verschieben (bestätigt)|x}}\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn categories_are_kept_or_removed() {
+        let source = source_with("body\n[[Category:Keep Me]]", &[], &[]);
+        let kept = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &kept.text,
+            "|Description={{en|body\n[[:en:Category:Keep Me|]]}}\n",
+        );
+        assert_eq!(kept.text.matches("[[Category:Keep Me]]").count(), 2);
+        assert!(!kept.text.contains("{{subst:Unc}}"));
+
+        let removed = run(&source, "en", "wikipedia", Categories::Remove)
+            .await
+            .unwrap();
+        assert_contains(&removed.text, "|Description={{en|body}}\n");
+        assert!(!removed.text.contains("Keep Me"));
+        assert_contains(&removed.text, "{{subst:Unc}}");
+    }
+
+    #[tokio::test]
+    async fn localized_categories_are_found_and_removed() {
+        let source = source_with("body [[Kategorie:Bar]]", &[], &[]);
+        let kept = run(&source, "de", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&kept.text, "[[Kategorie:Bar]]");
+
+        let removed = run(&source, "de", "wikipedia", Categories::Remove)
+            .await
+            .unwrap();
+        assert!(!removed.text.contains("Kategorie:Bar"));
+    }
+
+    #[tokio::test]
+    async fn license_templates_present_on_commons_are_kept() {
+        let source = source_with("{{GFDL|Foo=bar}} text", &["GFDL"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:GFDL"],
+        )
+        .await
+        .unwrap();
+        assert_contains(&built.text, "== {{int:license-header}} ==\n{{GFDL}}\n");
+        assert_contains(&built.text, "|Description={{en|text}}\n");
+        assert_contains(
+            &built.text,
+            "|Permission=Released under the [[GNU Free Documentation License]].\n",
+        );
+        assert!(built.is_good);
+        assert!(!built.text.contains("do not appear to exist"));
+    }
+
+    #[tokio::test]
+    async fn missing_license_templates_are_listed_in_a_comment() {
+        let source = source_with("{{GFDL}} text", &["GFDL"], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n<!-- Templates \"Template:GFDL\" were used in the original description page as well , but do not appear to exist on commons. -->\n",
+        );
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn license_parameters_are_stitched_to_the_template() {
+        let source = source_with("{{CC-BY-SA-4.0|Foo=bar}} text", &["CC-BY-SA-4.0"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:CC-BY-SA-4.0"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{CC-BY-SA-4.0|Foo=bar}}\n",
+        );
+        assert_contains(&built.text, "|Permission=CC-BY-SA-4.0.\n");
+        assert_contains(&built.text, "|Description={{en|text}}\n");
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn self_templates_move_parameters_and_the_uploader_link() {
+        let source = source_with("{{self|GFDL|CC-BY-SA-4.0|author=Me}} text", &[], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:GFDL", "Template:CC-BY-SA-4.0"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{self|author={{User at project||wikipedia|en}}|GFDL|CC-BY-SA-4.0|author=Me}}\n",
+        );
+        assert_contains(&built.text, "|Description={{en|text}}\n");
+        assert_contains(
+            &built.text,
+            "|Permission=Released under the [[GNU Free Documentation License]].\n",
+        );
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn self2_templates_are_treated_like_self_templates() {
+        let source = source_with("{{self2|GFDL|CC-BY-SA-4.0}} text", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{self|GFDL|CC-BY-SA-4.0}}\n",
+        );
+        assert_contains(&built.text, "|Description={{en|text}}\n");
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn dutch_self_pd_auteur_is_rewritten() {
+        let source = source_with("{{self|PD-auteur}}", &[], &[]);
+        let built = run(&source, "nl", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{self|author={{User at project||wikipedia|nl}}|1=PD-self}}\n",
+        );
+        assert!(!built.is_good);
+    }
+
+    #[tokio::test]
+    async fn gfdl_self_is_rewritten_per_language() {
+        for (language, expected) in [
+            ("en", "{{GFDL-user-en-no-disclaimers|Old}}"),
+            ("sr", "{{GFDL-user-w|sr|Wikipedia|Old}}"),
+            ("fr", "{{GFDL-user-fr|Old}}"),
+        ] {
+            let mut source = source_with("{{GFDL-self}}", &["GFDL-self"], &[]);
+            source.history = vec![revision("2020-01-02T03:04:05Z", "Old", "")];
+            let built = run_with(
+                &source,
+                language,
+                "wikipedia",
+                Categories::Keep,
+                &["Template:GFDL-self", "Template:GFDL"],
+            )
+            .await
+            .unwrap();
+            assert_contains(
+                &built.text,
+                &format!("== {{{{int:license-header}}}} ==\n{expected}\n"),
+            );
+            assert!(built.is_good, "{language}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pd_self_becomes_pd_user_w() {
+        let mut source = source_with("{{PD-self|date=2020}}", &["PD-self"], &[]);
+        source.history = vec![revision("2020-01-02T03:04:05Z", "Old", "")];
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:PD-self"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{PD-user-w|en|wikipedia|Old}}\n",
+        );
+        assert_contains(
+            &built.text,
+            "|Permission=Released into the public domain (by the author).\n",
+        );
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn pipe_templates_keep_their_stitched_parameters() {
+        let source = source_with("{{PD-user|x}} text", &["PD-user"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:PD-user-w"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{PD-user-w|en|wikipedia|x}}\n",
+        );
+        assert_contains(&built.text, "|Permission=PD-USER-W|EN|WIKIPEDIA.\n");
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn gfdl_12_removes_the_plain_gfdl_permission() {
+        let source = source_with("{{GFDL}} {{GFDL 1.2}}", &["GFDL", "GFDL 1.2"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:GFDL", "Template:GFDL 1.2"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "|Permission=Released under the [[GNU Free Documentation License]] version 1.2.\n",
+        );
+        assert!(
+            !built
+                .text
+                .contains("|Permission=Released under the [[GNU Free Documentation License]].\n")
+        );
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn deprecated_licenses_only_skip_permission_on_wikipedia() {
+        let source = source_with("{{PD}}", &["PD"], &[]);
+        let wikipedia = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:PD"],
+        )
+        .await
+        .unwrap();
+        assert_contains(&wikipedia.text, "|Permission=''See license section.''\n");
+        assert!(!wikipedia.is_good);
+
+        let wikisource = run_with(
+            &source,
+            "en",
+            "wikisource",
+            Categories::Keep,
+            &["Template:PD"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &wikisource.text,
+            "|Permission=This image is in the [[public domain]].\n",
+        );
+        assert!(wikisource.is_good);
+    }
+
+    #[tokio::test]
+    async fn ignored_local_templates_are_removed_after_marking_good() {
+        let source = source_with("{{PD-Layout}} keep", &["PD-Layout"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:PD-Layout"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n\n\n== {{Original upload log}} ==\n",
+        );
+        assert_contains(&built.text, "|Permission=''See license section.''\n");
+        assert!(built.is_good);
+        assert!(!built.text.contains("PD-Layout"));
+    }
+
+    #[tokio::test]
+    async fn license_indicators_add_templates_from_the_text() {
+        let source = source_with("publicdomain", &[], &[]);
+        let wikipedia = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:PD"],
+        )
+        .await
+        .unwrap();
+        assert!(!wikipedia.is_good);
+        assert_contains(&wikipedia.text, "|Permission=''See license section.''\n");
+
+        let wikisource = run_with(
+            &source,
+            "en",
+            "wikisource",
+            Categories::Keep,
+            &["Template:PD"],
+        )
+        .await
+        .unwrap();
+        assert!(wikisource.is_good);
+        assert_contains(
+            &wikisource.text,
+            "|Permission=This image is in the [[public domain]].\n",
+        );
+
+        let source = source_with("ccbysa", &[], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:CC-by-sa"],
+        )
+        .await
+        .unwrap();
+        assert_contains(&built.text, "== {{int:license-header}} ==\n{{CC-by-sa}}\n");
+        assert_contains(&built.text, "|Permission=CC-BY-SA.\n");
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn prevent_transfer_entries_produce_warnings() {
+        let source = source_with(
+            "{{NoCommons|x}} keep",
+            &["NoCommons"],
+            &["All non-free media (example)"],
+        );
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert!(!built.is_good);
+        assert_eq!(
+            built.warnings,
+            vec![
+                "Presence of category \"All non-free media (example)\" prevents transfer to Commons!"
+                    .to_string(),
+                "Presence of template \"NoCommons\" prevents transfer to Commons!".to_string(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn prevent_transfer_templates_override_good_licenses() {
+        let source = source_with("{{GFDL}} {{NoCommons}}", &["GFDL", "NoCommons"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:GFDL"],
+        )
+        .await
+        .unwrap();
+        assert!(!built.is_good);
+        assert_eq!(built.warnings.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn fair_use_templates_prevent_transfer() {
+        let source = source_with("{{Fair use bâtiment récent}}", &[], &[]);
+        let error = run(&source, "fr", "wikipedia", Categories::Keep)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "Template prevents transfer to Commons!");
+    }
+
+    #[tokio::test]
+    async fn otrs_templates_are_carried_into_the_permission() {
+        let source = source_with("{{PermissionOTRS|id1}} {{OTRS|de}} {{OTRS}} text", &[], &[]);
+        let built = run(&source, "de", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "|Permission={{PermissionOTRS|id1}}\n{{OTRS|de}}\n",
+        );
+        assert!(!built.text.contains("{{OTRS}}"));
+    }
+
+    #[tokio::test]
+    async fn cc_by_sa_any_supersedes_other_cc_by_sa_templates() {
+        let source = source_with("text", &["CC-BY-SA-4.0", "CC-BY-SA-any"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:CC-BY-SA-4.0", "Template:CC-BY-SA-any"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{CC-BY-SA-any}}\n",
+        );
+        assert!(!built.text.contains("{{CC-BY-SA-4.0}}"));
+    }
+
+    #[tokio::test]
+    async fn license_dupes_drop_redundant_gfdl() {
+        let source = source_with("{{GFDL}} {{GFDL-user|x}}", &["GFDL", "GFDL-user"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:GFDL", "Template:GFDL-user-w"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{GFDL-user-w|en|wikipedia}}\n",
+        );
+        assert!(!built.text.contains("{{GFDL}}"));
+    }
+
+    #[tokio::test]
+    async fn final_output_rewrites_match_the_php_tool() {
+        let source = source_with(
+            "Http://Example\tPath |Migration=relicense a {{PD}} b {{\tPD}} c",
+            &[],
+            &[],
+        );
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "http://ExamplePath |migration=relicense a  b {{PD}} c",
+        );
+    }
+
+    #[tokio::test]
+    async fn final_cleanup_removes_unwanted_original_categories() {
+        let source = source_with(
+            "body [[Category:Hidden categories]] [[Category:Stub icons]] [[Category:Stub_icons]]",
+            &[],
+            &[],
+        );
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert!(!built.text.contains("[[Category:Hidden categories]]"));
+        assert!(!built.text.contains("[[Category:Stub icons]]"));
+        assert!(!built.text.contains("[[Category:Stub_icons]]"));
+    }
+
+    #[tokio::test]
+    async fn wikiversity_beta_links_are_rewritten() {
+        let source = source_with("[[Page]]", &[], &[]);
+        let built = run(&source, "beta", "wikiversity", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "[[:betawikiversity:Page|]]");
+        assert_contains(
+            &built.text,
+            "|Source={{transferred from|beta.wikiversity}}\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn uploader_placeholder_is_filled_in() {
+        let mut source = source_with(
+            "{{GFDL-Utente-con-disclaimer|x}} text",
+            &["GFDL-Utente-con-disclaimer"],
+            &[],
+        );
+        source.history = vec![revision("2020-01-02T03:04:05Z", "Old", "")];
+        let built = run_with(
+            &source,
+            "it",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:Self"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "{{Self|author={{User at project|Old|wikipedia|it}}|GFDL-it|x}}",
+        );
+    }
+
+    #[tokio::test]
+    async fn public_build_does_not_hit_the_network_without_candidates() {
+        let catalog = Catalog::load().unwrap();
+        let source = source_with("body", &[], &[]);
+        let built = build(
+            &reqwest::Client::new(),
+            &catalog,
+            &source,
+            "File:Test.jpg",
+            "en",
+            "wikipedia",
+            Categories::Keep,
+        )
+        .await
+        .unwrap();
+        assert_contains(&built.text, "|Description={{en|body}}\n");
+    }
+
+    #[tokio::test]
+    async fn self_template_values_are_mapped_to_commons_names() {
+        let source = source_with("{{self|Bild-GFDL}} text", &[], &[]);
+        let built = run(&source, "de", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{self|author={{User at project||wikipedia|de}}|GFDL}}\n",
+        );
+        assert_contains(&built.text, "|Description={{de|text}}\n");
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn self_template_values_with_pipes_are_not_replaced() {
+        let source = source_with("{{self|PD-user}} text", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{self|author={{User at project||wikipedia|en}}|PD-user}}\n",
+        );
+        assert!(!built.is_good);
+    }
+
+    #[tokio::test]
+    async fn gfdl_it_removes_the_plain_gfdl_license() {
+        let source = source_with("{{GFDL}} {{GFDL-it}}", &["GFDL", "GFDL-it"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:GFDL", "Template:GFDL-it"],
+        )
+        .await
+        .unwrap();
+        assert_contains(&built.text, "== {{int:license-header}} ==\n{{GFDL-it}}\n");
+        assert!(!built.text.contains("{{GFDL}}"));
+    }
+
+    #[tokio::test]
+    async fn gfdl_utente_is_rewritten_to_gfdl_user_it() {
+        let mut source = source_with("{{GFDL-Utente}}", &["GFDL-Utente"], &[]);
+        source.history = vec![revision("2020-01-02T03:04:05Z", "Old", "")];
+        let built = run_with(
+            &source,
+            "it",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:GFDL-Utente"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{GFDL-user-it|Old}}\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn disclaimer_templates_get_the_uploader() {
+        let mut source = source_with(
+            "{{GFDL-self-with-disclaimers}}",
+            &["GFDL-self-with-disclaimers"],
+            &[],
+        );
+        source.history = vec![revision("2020-01-02T03:04:05Z", "Old", "")];
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:GFDL-user-en-with-disclaimers"],
+        )
+        .await
+        .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{GFDL-user-en-with-disclaimers|Old}}\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn existing_templates_skips_the_api_when_there_are_no_titles() {
+        let client = reqwest::Client::new();
+        assert!(existing_templates(&client, &[]).await.is_empty());
+    }
+
+    #[test]
+    fn invalid_regexes_leave_the_input_untouched() {
+        assert_eq!(replace_regex("abc", "[", "X"), "abc");
+        assert_eq!(template_pattern("a.b+c"), "a\\.b\\+c");
+    }
 
     #[test]
     fn timestamps_lose_the_seconds() {
