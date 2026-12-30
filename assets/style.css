@@ -51,9 +51,9 @@ body {
 .magpie-error { color: var(--magpie-danger); white-space: pre-wrap; }
 .magpie-ok { color: var(--magpie-ok); }
 .magpie-status { font-size: .9rem; }
-.magpie-status .uploading { color: var(--magpie-muted); }
-.magpie-status .good { color: var(--magpie-ok); }
-.magpie-status .bad { color: var(--magpie-danger); }
+.magpie-status.uploading { color: var(--magpie-muted); }
+.magpie-status.good { color: var(--magpie-ok); }
+.magpie-status.bad { color: var(--magpie-danger); }
 
 .magpie-table { width: 100%; border-collapse: collapse; }
 .magpie-table th, .magpie-table td { padding: .35rem .5rem; border-bottom: 1px solid var(--magpie-border); vertical-align: top; }
