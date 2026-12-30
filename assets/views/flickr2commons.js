@@ -366,6 +366,7 @@ Magpie.Views.flickr2commons = (function () {
 				stop_transfers: false,
 				form_is_visible: true,
 				pd_rationale: '',
+				pd_rationale_suggestions: PD_RATIONALE_SUGGESTIONS,
 				non_free_filtered: 0,
 				no_url_filtered: 0,
 				video_filtered: 0,
@@ -402,9 +403,6 @@ Magpie.Views.flickr2commons = (function () {
 			},
 			hide_on_commons_label() {
 				return this.t('hide_files_on_commons', [this.on_commons]);
-			},
-			pd_rationale_suggestions() {
-				return PD_RATIONALE_SUGGESTIONS;
 			},
 			generic_pd_files() {
 				return this.files.filter((file) =>
@@ -450,13 +448,13 @@ Magpie.Views.flickr2commons = (function () {
 				return Math.round(100 * (this.transfers_completed + this.transfers_failed) / this.transfer_progress_total);
 			},
 			transfer_success_percent() {
-				return this.transfer_progress_total === 0 ? 0 : 100 * this.transfers_completed / this.transfer_progress_total;
+				return this.percentOf(this.transfers_completed);
 			},
 			transfer_failed_percent() {
-				return this.transfer_progress_total === 0 ? 0 : 100 * this.transfers_failed / this.transfer_progress_total;
+				return this.percentOf(this.transfers_failed);
 			},
 			transfer_running_percent() {
-				return this.transfer_progress_total === 0 ? 0 : 100 * this.transfers_running / this.transfer_progress_total;
+				return this.percentOf(this.transfers_running);
 			},
 			loaded_context_type() {
 				if (!this.loaded_context) return '';
@@ -479,6 +477,9 @@ Magpie.Views.flickr2commons = (function () {
 			this.applyQuery();
 		},
 		methods: {
+			percentOf(count) {
+				return this.transfer_progress_total === 0 ? 0 : 100 * count / this.transfer_progress_total;
+			},
 			async loadKey() {
 				try {
 					const result = await Magpie.api.flickrKey();

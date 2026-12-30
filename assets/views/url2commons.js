@@ -135,9 +135,7 @@ Magpie.Views.url2commons = {
 	},
 	methods: {
 		statusClass(item) {
-			if (item.status === 'ok' || item.status === 'done') return 'good';
-			if (item.status === 'error') return 'bad';
-			return 'uploading';
+			return Magpie.statusClass(item.status);
 		},
 		statusLabel(item) {
 			if (item.status === 'checking') return this.t('magpie_checking');

@@ -48,7 +48,7 @@ Magpie.uploadedName = function (result, fallback) {
 };
 
 Magpie.statusClass = function (status) {
-	if (status === 'done') return 'good';
+	if (status === 'done' || status === 'ok') return 'good';
 	if (status === 'error') return 'bad';
 	return 'uploading';
 };
