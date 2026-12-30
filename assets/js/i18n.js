@@ -122,15 +122,19 @@ Magpie.i18n = (function () {
 		document.title = t('magpie_title');
 	}
 
+	function applyLanguage(language) {
+		state.language = language;
+		state.ready = true;
+		state.version++;
+		applyDocument();
+	}
+
 	async function setLanguage(language) {
 		const code = normalize(language);
 		if (!state.available.includes(code) && code !== 'en') return;
 		await ensure(code);
-		state.language = code;
-		state.ready = true;
-		state.version++;
+		applyLanguage(code);
 		cookie('interface_language', code);
-		applyDocument();
 	}
 
 	async function init() {
@@ -146,10 +150,7 @@ Magpie.i18n = (function () {
 			(fromUrl && fromUrl[1]) || cookie('interface_language') || navigator.language || 'en');
 		if (!state.available.includes(language)) language = 'en';
 		await Promise.all([ensure('en'), language === 'en' ? undefined : ensure(language)]);
-		state.language = language;
-		state.ready = true;
-		state.version++;
-		applyDocument();
+		applyLanguage(language);
 	}
 
 	return {

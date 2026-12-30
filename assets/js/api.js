@@ -2,6 +2,11 @@
 
 window.Magpie = window.Magpie || {};
 
+async function readJson(response) {
+	if (!response.ok) throw new Error(Magpie.t('magpie_api_failed', [response.status]));
+	return response.json();
+}
+
 Magpie.api = {
 	async post(params) {
 		const body = new URLSearchParams();
@@ -14,15 +19,13 @@ Magpie.api = {
 			headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
 			body: body.toString()
 		});
-		if (!response.ok) throw new Error(Magpie.t('magpie_api_failed', [response.status]));
-		return response.json();
+		return readJson(response);
 	},
 
 	async get(params) {
 		const query = new URLSearchParams(params).toString();
 		const response = await fetch('/api.php?' + query, { credentials: 'same-origin' });
-		if (!response.ok) throw new Error(Magpie.t('magpie_api_failed', [response.status]));
-		return response.json();
+		return readJson(response);
 	},
 
 	authorizeUrl() { return '/api.php?action=authorize'; },

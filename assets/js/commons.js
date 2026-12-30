@@ -112,14 +112,37 @@ Magpie.commons = (function () {
 		/^[\w\d\s]+$/u
 	];
 
+	const PERSON_NAME_PARTICLES = new Set(['da', 'de', 'del', 'der', 'di', 'du', 'la', 'le', 'van', 'von']);
+
+	/* One Commons API read with the tool's user agent and a hard timeout.
+	   Returns null if the request fails or the API reports an error. */
+	async function commonsApi(params, timeoutMs) {
+		const url = new URL(COMMONS_API);
+		Object.keys(params).forEach((name) => url.searchParams.set(name, params[name]));
+		const controller = new AbortController();
+		const timeout = setTimeout(() => controller.abort(), timeoutMs);
+		try {
+			const response = await fetch(url, {
+				headers: { 'Api-User-Agent': API_USER_AGENT },
+				signal: controller.signal
+			});
+			if (!response.ok) return null;
+			const data = await response.json();
+			return data && !data.error ? data : null;
+		} catch (error) {
+			return null;
+		} finally {
+			clearTimeout(timeout);
+		}
+	}
+
 	const api = {
 		cache,
 		titleBlacklistCache,
 		apiUserAgent: API_USER_AGENT,
 
 		ucFirst(text) {
-			text = String(text || '');
-			return text ? text[0].toUpperCase() + text.slice(1) : '';
+			return Magpie.ucfirst(text);
 		},
 
 		normalizeTitle(title) {
@@ -211,43 +234,30 @@ Magpie.commons = (function () {
 		},
 
 		async checkTitleBlacklist(title) {
-			const local = api.checkLocalBlacklist(title);
 			const key = api.normalizeTitle(title);
 			if (titleBlacklistCache[key] !== undefined) return titleBlacklistCache[key];
+			const local = api.checkLocalBlacklist(title);
 			if (local) {
 				titleBlacklistCache[key] = local;
 				return local;
 			}
-			const controller = new AbortController();
-			const timeout = setTimeout(() => controller.abort(), 8000);
-			try {
-				const url = new URL(COMMONS_API);
-				url.searchParams.set('action', 'titleblacklist');
-				url.searchParams.set('tbaction', 'create');
-				url.searchParams.set('tbtitle', 'File:' + key);
-				url.searchParams.set('format', 'json');
-				url.searchParams.set('formatversion', '2');
-				url.searchParams.set('origin', '*');
-				const response = await fetch(url, {
-					headers: { 'Api-User-Agent': API_USER_AGENT },
-					signal: controller.signal
-				});
-				if (!response.ok) return false;
-				const data = await response.json();
-				if (data.error) return false;
-				const list = data.titleblacklist;
-				if (!list || list.result === 'ok') {
-					titleBlacklistCache[key] = false;
-					return false;
-				}
-				const result = { reason: list.reason || '', line: list.line || '' };
-				titleBlacklistCache[key] = result;
-				return result;
-			} catch (error) {
+			const data = await commonsApi({
+				action: 'titleblacklist',
+				tbaction: 'create',
+				tbtitle: 'File:' + key,
+				format: 'json',
+				formatversion: '2',
+				origin: '*'
+			}, 8000);
+			if (!data) return false;
+			const list = data.titleblacklist;
+			if (!list || list.result === 'ok') {
+				titleBlacklistCache[key] = false;
 				return false;
-			} finally {
-				clearTimeout(timeout);
 			}
+			const result = { reason: list.reason || '', line: list.line || '' };
+			titleBlacklistCache[key] = result;
+			return result;
 		},
 
 		/* Look up one filename on Commons, with caching and de-duplication. */
@@ -261,12 +271,9 @@ Magpie.commons = (function () {
 			if (inFlight.has(key)) return inFlight.get(key);
 
 			const job = (async () => {
-				const controller = new AbortController();
-				const timeout = setTimeout(() => controller.abort(), 10000);
 				try {
-					const url = new URL(COMMONS_API);
 					const apiTitle = 'File:' + api.ucFirst(key);
-					const query = {
+					const data = await commonsApi({
 						action: 'query',
 						titles: apiTitle,
 						prop: 'imageinfo',
@@ -279,27 +286,16 @@ Magpie.commons = (function () {
 						errorformat: 'plaintext',
 						maxlag: 10,
 						origin: '*'
-					};
-					Object.keys(query).forEach((name) => url.searchParams.set(name, query[name]));
-					const response = await fetch(url, {
-						headers: { 'Api-User-Agent': API_USER_AGENT },
-						signal: controller.signal
-					});
-					if (!response.ok) {
-						cache[key] = 0;
-						return 0;
+					}, 10000);
+					let result = 0;
+					if (data) {
+						let exists = false;
+						for (const page of (data.query && data.query.pages) || []) {
+							if (!page.missing) exists = true;
+						}
+						const deleted = !exists && data.query && data.query.logevents && data.query.logevents.length > 0;
+						result = exists ? 1 : (deleted ? 2 : 0);
 					}
-					const data = await response.json();
-					if (data.error) {
-						cache[key] = 0;
-						return 0;
-					}
-					let exists = false;
-					for (const page of (data.query && data.query.pages) || []) {
-						if (!page.missing) exists = true;
-					}
-					const deleted = !exists && data.query && data.query.logevents && data.query.logevents.length > 0;
-					const result = exists ? 1 : (deleted ? 2 : 0);
 					cache[key] = result;
 					return result;
 				} catch (error) {
@@ -307,7 +303,6 @@ Magpie.commons = (function () {
 					cache[key] = 0;
 					return 0;
 				} finally {
-					clearTimeout(timeout);
 					inFlight.delete(key);
 				}
 			})();
@@ -389,9 +384,8 @@ Magpie.commons = (function () {
 		},
 
 		normalizePersonName(name) {
-			const particles = new Set(['da', 'de', 'del', 'der', 'di', 'du', 'la', 'le', 'van', 'von']);
 			return String(name || '').trim().toLocaleLowerCase().split(/\s+/).map((word, index) => {
-				if (index > 0 && particles.has(word)) return word;
+				if (index > 0 && PERSON_NAME_PARTICLES.has(word)) return word;
 				return word.replace(/(^|[-'’])\p{L}/gu, (match) => match.toLocaleUpperCase());
 			}).join(' ');
 		}
