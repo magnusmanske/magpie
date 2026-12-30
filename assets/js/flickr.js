@@ -118,18 +118,13 @@ Magpie.flickr = (function () {
 		const permissionLine = permission === null
 			? '| Permission  ='
 			: '| Permission  = ' + permission;
-		return [
-			'== {{int:filedesc}} ==',
-			'{{Information',
-			'| Description = ' + description,
-			'| Source      = ' + source,
-			'| Date        = ' + date,
-			'| Author      = ' + author,
-			permissionLine,
-			'| other_versions=',
-			'}}',
-			''
-		].join('\n');
+		return '== {{int:filedesc}} ==\n{{Information\n'
+			+ '| Description = ' + description + '\n'
+			+ '| Source      = ' + source + '\n'
+			+ '| Date        = ' + date + '\n'
+			+ '| Author      = ' + author + '\n'
+			+ permissionLine + '\n'
+			+ '| other_versions=\n}}\n';
 	}
 
 	const flickr = {

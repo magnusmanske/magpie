@@ -1059,6 +1059,17 @@ Magpie.Views.flickr2commons = (function () {
 				}
 				this.finishFileLoad();
 			},
+			async loadSourceContext(type, id, label, missingMessage) {
+				const generation = this.load_generation;
+				this.loaded_context = { type: type, id: id, label: label, href: '' };
+				await this.hydrateLoadedContext(type, id);
+				if (generation !== this.load_generation) return false;
+				if (!this.loaded_context || !this.loaded_context.title) {
+					this.inputError(missingMessage);
+					return false;
+				}
+				return true;
+			},
 			async doRunUser(user) {
 				const generation = this.load_generation;
 				const userId = await Magpie.flickr.lookupUserByAlias(this.apiKey, user)
@@ -1071,13 +1082,7 @@ Magpie.Views.flickr2commons = (function () {
 						return;
 					}
 				}
-				this.loaded_context = { type: 'user', id: userId, label: user, href: '' };
-				await this.hydrateLoadedContext('user', userId);
-				if (generation !== this.load_generation) return;
-				if (!this.loaded_context || !this.loaded_context.title) {
-					this.inputError(this.t('f2c_no_such_user', [user]));
-					return;
-				}
+				if (!await this.loadSourceContext('user', userId, user, this.t('f2c_no_such_user', [user]))) return;
 				this.syncRoute('user', userId);
 				// `getPublicPhotos` reaches photos that `photos.search` misses; a
 				// tag filter still needs the search method.
@@ -1086,14 +1091,8 @@ Magpie.Views.flickr2commons = (function () {
 					: { method: 'flickr.people.getPublicPhotos', result_key: 'photos', user_id: userId });
 			},
 			async doRunPhotoset(photosetId) {
-				const generation = this.load_generation;
-				this.loaded_context = { type: 'photoset', id: photosetId, label: photosetId, href: '' };
-				await this.hydrateLoadedContext('photoset', photosetId);
-				if (generation !== this.load_generation) return;
-				if (!this.loaded_context || !this.loaded_context.title) {
-					this.inputError(this.t('f2c_no_such_photoset', [photosetId]));
-					return;
-				}
+				if (!await this.loadSourceContext('photoset', photosetId, photosetId,
+					this.t('f2c_no_such_photoset', [photosetId]))) return;
 				this.syncRoute('photoset', photosetId);
 				this.getFlickrFiles({
 					method: 'flickr.photosets.getPhotos',
@@ -1110,13 +1109,8 @@ Magpie.Views.flickr2commons = (function () {
 					this.inputError(this.t('f2c_no_such_group', [groupId]));
 					return;
 				}
-				this.loaded_context = { type: 'group', id: realGroupId, label: groupId, href: '' };
-				await this.hydrateLoadedContext('group', realGroupId);
-				if (generation !== this.load_generation) return;
-				if (!this.loaded_context || !this.loaded_context.title) {
-					this.inputError(this.t('f2c_no_such_group', [groupId]));
-					return;
-				}
+				if (!await this.loadSourceContext('group', realGroupId, groupId,
+					this.t('f2c_no_such_group', [groupId]))) return;
 				this.syncRoute('group', realGroupId);
 				this.getFlickrFiles({
 					method: 'flickr.groups.pools.getPhotos',
