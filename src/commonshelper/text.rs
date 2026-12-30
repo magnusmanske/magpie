@@ -62,111 +62,35 @@ where
     Fut: Future<Output = HashSet<String>>,
 {
     let image = remove_image_namespace(catalog, image);
-    let language2 = if language.is_empty() && project == "wikisource" {
-        project.to_string()
-    } else if project != "wikipedia" {
-        format!("{project}:{language}")
-    } else {
-        language.to_string()
-    };
+    let language2 = interwiki_language(language, project);
     let mut warnings = Vec::new();
 
-    // The original wikitext, with every link made a link on the source wiki.
-    let mut text = source.text.replace("[[", &format!("[[:{language2}:"));
-
-    // PermissionOTRS templates are carried into the permission field.
-    let otrs_pattern = RegexBuilder::new(r"\{\{PermissionOTRS[^}]*\}\}")
-        .case_insensitive(true)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let otrs_data: Vec<String> = otrs_pattern
-        .find_iter(&text)
-        .map(|m| m.as_str().to_owned())
-        .collect();
-
-    // German OTRS templates are removed from the text and appended later.
-    let mut otrs_orig = String::new();
-    if language == "de" {
-        let pattern = Regex::new(r"\{\{OTRS[^}]+\}\}").map_err(|e| e.to_string())?;
-        otrs_orig = pattern
-            .find_iter(&text)
-            .map(|m| m.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        text = pattern.replace_all(&text, "").into_owned();
-    }
-
-    // Original upload history.
-    let mut users: Vec<String> = Vec::new();
-    let mut rows: BTreeMap<String, String> = BTreeMap::new();
-    let mut original_uploader = String::new();
-    let mut first_date = String::new();
-    let mut last_date = String::new();
-    for revision in &source.history {
-        if !users.contains(&revision.user) {
-            users.push(revision.user.clone());
-        }
-        original_uploader = revision.user.clone();
-        let user = &revision.user;
-        let user_link = format!("[[:{language2}:User:{user}|{user}]]");
-        let date = short_timestamp(&revision.timestamp);
-        last_date = date.clone();
-        if first_date.is_empty() {
-            first_date = date.clone();
-        }
-        let comment = revision.comment.replace('\n', " ");
-        let dimensions = format!(
-            "{}&times;{}&times; ({} bytes)",
-            revision.width, revision.height, revision.size
-        );
-        rows.insert(
-            revision.timestamp.clone(),
-            format!("| {date} || {dimensions} || {user_link} || ''<nowiki>{comment}</nowiki>''"),
-        );
-    }
-    let log_rows: Vec<String> = rows.values().rev().cloned().collect();
-    let log = format!(
-        "{{| class=\"wikitable filehistory\"\n! {{{{int:filehist-datetime}}}} !! {{{{int:filehist-dimensions}}}} !! \
-         {{{{int:filehist-user}}}} !! {{{{int:filehist-comment}}}}\n|-\n{}\n|}}",
-        log_rows.join("\n|-\n")
-    );
-
-    // Author and source.
-    let orig_wiki_link = format!("[https://{language}.{project}.org {language}.{project}]");
-    let author_links = format!("{{{{User at project|{original_uploader}|{project}|{language}}}}}");
-    let mut author = format!("{{{{Original uploader|{original_uploader}|{project}|{language}}}}}");
-    if users.len() > 1 {
-        author.push_str(".\nLater version(s) were uploaded by ");
-        let later: Vec<String> = users
-            .iter()
-            .filter(|u| **u != original_uploader)
-            .map(|u| format!("[[:{language2}:User:{u}|{u}]]"))
-            .collect();
-        author.push_str(&later.join(", "));
-        author.push_str(&format!(" at {orig_wiki_link}."));
-    }
-    if language == "nl" {
-        text = replace_ci(&text, "{{self|PD-auteur", "{{self|1=PD-self");
-    }
-    text = replace_ci(
-        &text,
-        "{{self|",
-        &format!("{{{{Self|author={author_links}|"),
-    );
+    let PreparedText {
+        text: source_text,
+        otrs_pattern,
+        otrs_data,
+        otrs_orig,
+    } = prepare_text(&source.text, language, &language2)?;
+    let history = build_history(source, &language2);
+    let author = build_author(&history, language, project, &language2);
+    let History {
+        original_uploader,
+        first_date,
+        last_date,
+        log,
+        ..
+    } = history;
+    let Author {
+        text: mut author,
+        links: author_links,
+    } = author;
+    let mut text = add_self_author(&source_text, language, &author_links);
     let source_link = format!("{{{{transferred from|{language}.{project}}}}}");
     let orig_desc_link = format!(
         "{{{{original description|{language}.{project}|{}}}}}",
         urlencoding::encode(&image)
     );
-
-    // Date.
-    let first = first_date.get(..10).unwrap_or(&first_date);
-    let last = last_date.get(..10).unwrap_or(&last_date);
-    let date = if first_date == last_date {
-        format!("{{{{Original upload date|{first}}}}}")
-    } else {
-        format!("{last} (first version); {first} (last version)")
-    };
+    let date = build_date(&first_date, &last_date);
 
     // Licensing.
     let mut is_good = false;
@@ -694,6 +618,161 @@ where
         is_good,
         warnings,
     })
+}
+
+/// The interwiki prefix links point to: the source wiki.
+fn interwiki_language(language: &str, project: &str) -> String {
+    if language.is_empty() && project == "wikisource" {
+        project.to_string()
+    } else if project != "wikipedia" {
+        format!("{project}:{language}")
+    } else {
+        language.to_string()
+    }
+}
+
+/// The original wikitext after link rewriting and OTRS extraction.
+struct PreparedText {
+    text: String,
+    otrs_pattern: Regex,
+    otrs_data: Vec<String>,
+    otrs_orig: String,
+}
+
+fn prepare_text(
+    source_text: &str,
+    language: &str,
+    language2: &str,
+) -> Result<PreparedText, String> {
+    // The original wikitext, with every link made a link on the source wiki.
+    let mut text = source_text.replace("[[", &format!("[[:{language2}:"));
+
+    // PermissionOTRS templates are carried into the permission field.
+    let otrs_pattern = RegexBuilder::new(r"\{\{PermissionOTRS[^}]*\}\}")
+        .case_insensitive(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let otrs_data: Vec<String> = otrs_pattern
+        .find_iter(&text)
+        .map(|m| m.as_str().to_owned())
+        .collect();
+
+    // German OTRS templates are removed from the text and appended later.
+    let mut otrs_orig = String::new();
+    if language == "de" {
+        let pattern = Regex::new(r"\{\{OTRS[^}]+\}\}").map_err(|e| e.to_string())?;
+        otrs_orig = pattern
+            .find_iter(&text)
+            .map(|m| m.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        text = pattern.replace_all(&text, "").into_owned();
+    }
+    Ok(PreparedText {
+        text,
+        otrs_pattern,
+        otrs_data,
+        otrs_orig,
+    })
+}
+
+/// The original upload history, rendered for the transfer log.
+struct History {
+    users: Vec<String>,
+    original_uploader: String,
+    first_date: String,
+    last_date: String,
+    log: String,
+}
+
+fn build_history(source: &SourceInfo, language2: &str) -> History {
+    let mut users: Vec<String> = Vec::new();
+    let mut rows: BTreeMap<String, String> = BTreeMap::new();
+    let mut original_uploader = String::new();
+    let mut first_date = String::new();
+    let mut last_date = String::new();
+    for revision in &source.history {
+        if !users.contains(&revision.user) {
+            users.push(revision.user.clone());
+        }
+        original_uploader = revision.user.clone();
+        let user = &revision.user;
+        let user_link = format!("[[:{language2}:User:{user}|{user}]]");
+        let date = short_timestamp(&revision.timestamp);
+        last_date = date.clone();
+        if first_date.is_empty() {
+            first_date = date.clone();
+        }
+        let comment = revision.comment.replace('\n', " ");
+        let dimensions = format!(
+            "{}&times;{}&times; ({} bytes)",
+            revision.width, revision.height, revision.size
+        );
+        rows.insert(
+            revision.timestamp.clone(),
+            format!("| {date} || {dimensions} || {user_link} || ''<nowiki>{comment}</nowiki>''"),
+        );
+    }
+    let log_rows: Vec<String> = rows.values().rev().cloned().collect();
+    let log = format!(
+        "{{| class=\"wikitable filehistory\"\n! {{{{int:filehist-datetime}}}} !! {{{{int:filehist-dimensions}}}} !! \
+         {{{{int:filehist-user}}}} !! {{{{int:filehist-comment}}}}\n|-\n{}\n|}}",
+        log_rows.join("\n|-\n")
+    );
+    History {
+        users,
+        original_uploader,
+        first_date,
+        last_date,
+        log,
+    }
+}
+
+struct Author {
+    text: String,
+    links: String,
+}
+
+fn build_author(history: &History, language: &str, project: &str, language2: &str) -> Author {
+    let orig_wiki_link = format!("[https://{language}.{project}.org {language}.{project}]");
+    let original_uploader = &history.original_uploader;
+    let links = format!("{{{{User at project|{original_uploader}|{project}|{language}}}}}");
+    let mut text = format!("{{{{Original uploader|{original_uploader}|{project}|{language}}}}}");
+    if history.users.len() > 1 {
+        text.push_str(".\nLater version(s) were uploaded by ");
+        let later: Vec<String> = history
+            .users
+            .iter()
+            .filter(|user| user.as_str() != original_uploader.as_str())
+            .map(|user| format!("[[:{language2}:User:{user}|{user}]]"))
+            .collect();
+        text.push_str(&later.join(", "));
+        text.push_str(&format!(" at {orig_wiki_link}."));
+    }
+    Author { text, links }
+}
+
+fn add_self_author(text: &str, language: &str, author_links: &str) -> String {
+    let text = if language == "nl" {
+        replace_ci(text, "{{self|PD-auteur", "{{self|1=PD-self")
+    } else {
+        text.to_string()
+    };
+    replace_ci(
+        &text,
+        "{{self|",
+        &format!("{{{{Self|author={author_links}|"),
+    )
+}
+
+fn build_date(first_date: &str, last_date: &str) -> String {
+    let first = first_date.get(..10).unwrap_or(first_date);
+    let last = last_date.get(..10).unwrap_or(last_date);
+    if first_date == last_date {
+        format!("{{{{Original upload date|{first}}}}}")
+    } else {
+        format!("{last} (first version); {first} (last version)")
+    }
 }
 
 fn short_timestamp(timestamp: &str) -> String {
