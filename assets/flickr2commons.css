@@ -35,7 +35,6 @@
 	background: var(--magpie-bg);
 	color: var(--magpie-text);
 }
-.f2c-message--progressive { background: var(--magpie-bg); }
 .f2c-message--error { border-inline-start: 3px solid var(--magpie-danger); }
 .f2c-message--warning { border-inline-start: 3px solid #edab00; }
 .f2c-message__content { flex: 1; min-width: 0; font-size: .875rem; line-height: 1.4; }
@@ -66,8 +65,7 @@
 	text-align: start;
 }
 .f2c-filename-notice--input { margin-top: 0; max-width: 30em; }
-.f2c-filename-notice--deleted { border-inline-start-color: var(--magpie-danger); }
-.f2c-filename-notice--simple { border-inline-start-color: #ac6600; }
+.f2c-filename-notice--simple,
 .f2c-filename-notice--blacklisted { border-inline-start-color: #ac6600; }
 .f2c-filename-notice--warning { border-inline-start-color: #edab00; }
 .f2c-filename-notice__icon { flex: 0 0 20px; fill: currentColor; color: var(--magpie-danger); }
@@ -181,8 +179,7 @@
 	border-radius: .35rem;
 	align-items: flex-start;
 }
-.flickr-file--ready { border-left-color: var(--magpie-border); }
-.flickr-file--transfer { border-left-color: var(--magpie-accent); }
+.flickr-file--transfer,
 .flickr-file--done { border-left-color: var(--magpie-accent); }
 .flickr-file--error { border-left-color: var(--magpie-danger); }
 .flickr-file__select { width: 24px; flex-shrink: 0; padding-top: 2px; }
