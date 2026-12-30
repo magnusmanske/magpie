@@ -144,8 +144,8 @@ Magpie.Views.geograph2commons = {
 				}
 			}
 			if (!hires && image) hires = image.getAttribute('src') || '';
-			if (hires && hires.indexOf('//') === 0) hires = 'https:' + hires;
-			if (hires && hires.charAt(0) === '/' && hires.indexOf('//') !== 0) hires = 'https://' + this.server + hires;
+			if (hires.startsWith('//')) hires = 'https:' + hires;
+			else if (hires.startsWith('/')) hires = 'https://' + this.server + hires;
 			if (!hires) throw new Error(this.t('magpie_no_image_url'));
 
 			const newfile = this.newFilename.trim() || name;

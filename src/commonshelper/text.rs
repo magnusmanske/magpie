@@ -882,14 +882,10 @@ fn category_links(text: &str, language2: &str, category: &str) -> String {
 
 async fn existing_templates(http: &reqwest::Client, titles: &[String]) -> HashSet<String> {
     let mut existing = HashSet::new();
-    let unique: BTreeSet<&String> = titles.iter().collect();
-    let titles: Vec<&String> = unique.into_iter().collect();
+    let unique: BTreeSet<&str> = titles.iter().map(String::as_str).collect();
+    let titles: Vec<&str> = unique.into_iter().collect();
     for chunk in titles.chunks(50) {
-        let joined = chunk
-            .iter()
-            .map(|t| t.as_str())
-            .collect::<Vec<_>>()
-            .join("|");
+        let joined = chunk.join("|");
         let params = [("action", "query"), ("titles", joined.as_str())];
         match wiki_api::api_post(http, &Wiki::commons(), &params).await {
             Ok(answer) => {

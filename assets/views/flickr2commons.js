@@ -856,16 +856,11 @@ Magpie.Views.flickr2commons = (function () {
 								]);
 								if (!terms.length) terms.push('"flickr.com" "' + file.id + '"');
 								const url = new URL('https://commons.wikimedia.org/w/api.php');
-								url.searchParams.set('action', 'query');
-								url.searchParams.set('list', 'search');
-								url.searchParams.set('srnamespace', '6');
-								url.searchParams.set('srsearch', terms.join(' OR '));
-								url.searchParams.set('srlimit', '1');
-								url.searchParams.set('format', 'json');
-								url.searchParams.set('formatversion', '2');
-								url.searchParams.set('errorformat', 'plaintext');
-								url.searchParams.set('maxlag', '5');
-								url.searchParams.set('origin', '*');
+								url.search = new URLSearchParams({
+									action: 'query', list: 'search', srnamespace: '6',
+									srsearch: terms.join(' OR '), srlimit: '1', format: 'json',
+									formatversion: '2', errorformat: 'plaintext', maxlag: '5', origin: '*'
+								}).toString();
 								const controller = new AbortController();
 								const timer = setTimeout(() => controller.abort(), timeoutMs);
 								try {
