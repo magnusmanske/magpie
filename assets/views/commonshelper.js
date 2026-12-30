@@ -410,16 +410,12 @@ Magpie.Views.commonshelper = {
 				row.status = 'uploading';
 				row.message = '';
 				try {
-					const result = await Magpie.api.uploadFromUrl({
-						url: row.sourceUrl,
-						newfile: row.newname.trim(),
-						desc: this.prepareDescription(row.text, autopatrolled),
-						comment: 'Transferred from ' + this.site + ' via #commonshelper',
-						ignorewarnings: this.ignorewarnings,
-						blockwarnings: ''
-					});
-					if (result.error && result.error !== 'OK') throw new Error(Magpie.uploadFailure(result));
-					row.page = Magpie.commonsPage(Magpie.uploadedName(result, row.newname));
+					row.page = await this.uploadTranslated(
+						row.sourceUrl,
+						row.newname.trim(),
+						row.text,
+						autopatrolled,
+						'Transferred from ' + this.site + ' via #commonshelper');
 					row.status = 'done';
 					row.message = this.t('magpie_upload_success');
 					done++;
@@ -448,16 +444,12 @@ Magpie.Views.commonshelper = {
 			this.uploading = true;
 			try {
 				const autopatrolled = await this.hasAutopatrolled();
-				const result = await Magpie.api.uploadFromUrl({
-					url: this.sourceUrl,
-					newfile: this.effectiveName,
-					desc: this.prepareDescription(this.text, autopatrolled),
-					comment: 'Transferred from ' + this.language + '.' + this.project + ' via #commonshelper',
-					ignorewarnings: this.ignorewarnings,
-					blockwarnings: ''
-				});
-				if (result.error && result.error !== 'OK') throw new Error(Magpie.uploadFailure(result));
-				this.page = Magpie.commonsPage(Magpie.uploadedName(result, this.effectiveName));
+				this.page = await this.uploadTranslated(
+					this.sourceUrl,
+					this.effectiveName,
+					this.text,
+					autopatrolled,
+					'Transferred from ' + this.language + '.' + this.project + ' via #commonshelper');
 				this.uploadMessage = this.t('magpie_upload_success');
 			} catch (error) {
 				this.uploadMessage = String(error.message || error);
@@ -508,6 +500,18 @@ Magpie.Views.commonshelper = {
 			} finally {
 				this.nowCommonsBusy = false;
 			}
+		},
+		async uploadTranslated(sourceUrl, newfile, text, autopatrolled, comment) {
+			const result = await Magpie.api.uploadFromUrl({
+				url: sourceUrl,
+				newfile: newfile,
+				desc: this.prepareDescription(text, autopatrolled),
+				comment: comment,
+				ignorewarnings: this.ignorewarnings,
+				blockwarnings: ''
+			});
+			if (result.error && result.error !== 'OK') throw new Error(Magpie.uploadFailure(result));
+			return Magpie.commonsPage(Magpie.uploadedName(result, newfile));
 		},
 		async hasAutopatrolled() {
 			const rights = await Magpie.api.getRights();

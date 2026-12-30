@@ -112,6 +112,26 @@ Magpie.flickr = (function () {
 		}
 	}
 
+	/* The shared Information block of a generated Commons description.
+	   A null permission keeps the old fallback's line without a value. */
+	function informationBlock({ description, source, date, author, permission }) {
+		const permissionLine = permission === null
+			? '| Permission  ='
+			: '| Permission  = ' + permission;
+		return [
+			'== {{int:filedesc}} ==',
+			'{{Information',
+			'| Description = ' + description,
+			'| Source      = ' + source,
+			'| Date        = ' + date,
+			'| Author      = ' + author,
+			permissionLine,
+			'| other_versions=',
+			'}}',
+			''
+		].join('\n');
+	}
+
 	const flickr = {
 		LICENSES,
 		GENERIC_PD_LICENSE_IDS,
@@ -346,15 +366,13 @@ Magpie.flickr = (function () {
 
 			const info = data.wiki.info || {};
 			const finalDesc = (newDesc && newDesc !== '') ? newDesc : (info.desc || '');
-			let wikitext = '== {{int:filedesc}} ==\n';
-			wikitext += '{{Information\n';
-			wikitext += '| Description = ' + finalDesc + '\n';
-			wikitext += '| Source      = ' + (info.source || '') + '\n';
-			wikitext += '| Date        = ' + wikitextDate(info.date) + '\n';
-			wikitext += '| Author      = ' + (info.author || '') + '\n';
-			wikitext += '| Permission  = ' + (info.permission || '') + '\n';
-			wikitext += '| other_versions=\n';
-			wikitext += '}}\n';
+			let wikitext = informationBlock({
+				description: finalDesc,
+				source: info.source || '',
+				date: wikitextDate(info.date),
+				author: info.author || '',
+				permission: info.permission || ''
+			});
 
 			const geo = data.wiki.geolocation;
 			if (geo && geo.latitude !== undefined) {
@@ -387,15 +405,13 @@ Magpie.flickr = (function () {
 				: '';
 			const date = wikitextDate(file.datetaken || file.date_taken || '');
 			const licence = LICENSE_TEMPLATES[String(file.license)] || '';
-			let wikitext = '== {{int:filedesc}} ==\n';
-			wikitext += '{{Information\n';
-			wikitext += '| Description = ' + description + '\n';
-			wikitext += '| Source      = ' + source + '\n';
-			wikitext += '| Date        = ' + date + '\n';
-			wikitext += '| Author      = ' + author + '\n';
-			wikitext += '| Permission  =\n';
-			wikitext += '| other_versions=\n';
-			wikitext += '}}\n';
+			let wikitext = informationBlock({
+				description: description,
+				source: source,
+				date: date,
+				author: author,
+				permission: null
+			});
 			if (licence) {
 				wikitext += '\n=={{int:license-header}}==\n{{' + licence + '}}\n';
 				wikitext += '{{Flickrreview}}\n';

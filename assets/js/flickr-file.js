@@ -128,8 +128,8 @@ Magpie.Components.flickrFile = {
 				}
 				const added = Magpie.commons.mergeSuggestedCategories(this.file, suggestions);
 				this.category_message = added
-					? Magpie.t(added === 1 ? 'magpie_suggestion_added' : 'magpie_suggestions_added', [added])
-					: (suggestionsFailed ? Magpie.t('magpie_could_not_load_suggestions') : Magpie.t('magpie_no_new_suggestions'));
+					? this.t(added === 1 ? 'magpie_suggestion_added' : 'magpie_suggestions_added', [added])
+					: (suggestionsFailed ? this.t('magpie_could_not_load_suggestions') : this.t('magpie_no_new_suggestions'));
 			} catch (error) {
 				this.category_message = Magpie.t('magpie_could_not_load_suggestions');
 			} finally {
@@ -140,13 +140,15 @@ Magpie.Components.flickrFile = {
 			this.file.new_title = Magpie.commons.cleanFilenameSpacing(this.file.new_title);
 		},
 		async refreshFilenameStatus() {
-			this.file.filename_status = Magpie.commons.statusFromCache(this.file.new_title);
-			if (this.filename_blocks_selection) this.file.is_checked = false;
+			this.updateFilenameStatus();
 			if (this.file.filename_status !== 'checking') return;
 
 			const title = this.file.new_title;
 			await Magpie.commons.lookupFilename(title);
 			if (Magpie.commons.normalizeTitle(this.file.new_title) !== Magpie.commons.normalizeTitle(title)) return;
+			this.updateFilenameStatus();
+		},
+		updateFilenameStatus() {
 			this.file.filename_status = Magpie.commons.statusFromCache(this.file.new_title);
 			if (this.filename_blocks_selection) this.file.is_checked = false;
 		},
@@ -200,7 +202,7 @@ Magpie.Components.flickrFile = {
 					v-model="file.new_title" @blur="cleanFilename" :disabled="is_locked">
 
 				<div v-if="file.filename_status === 'checking'" class="analysis-progress f2c-filename-checking"
-					role="progressbar" :aria-label="Magpie.t('magpie_checking_filename')"></div>
+					role="progressbar" :aria-label="t('magpie_checking_filename')"></div>
 
 				<div v-if="['exists', 'deleted', 'simple', 'blacklisted'].includes(file.filename_status)"
 					class="f2c-filename-notice" :class="'f2c-filename-notice--' + file.filename_status">

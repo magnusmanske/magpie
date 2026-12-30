@@ -4,6 +4,7 @@ Magpie.Views = Magpie.Views || {};
 
 Magpie.Views.flickr2commons = (function () {
 	const MAX_CONCURRENT_TRANSFERS = 5;
+	const ISSUE_STATUSES = new Set(['exists', 'simple', 'blacklisted', 'deleted']);
 	const PD_RATIONALE_SUGGESTIONS = [
 		'PD-US-expired',
 		'PD-US-no-notice',
@@ -656,7 +657,6 @@ Magpie.Views.flickr2commons = (function () {
 			getFilesInTagSelection() {
 				const ids = this.tags[this.selected_tag] || [];
 				const inTag = new Set(ids);
-				const ISSUE_STATUSES = new Set(['exists', 'simple', 'blacklisted', 'deleted']);
 				if (this.which_files === 'all') return this.eligibleFiles();
 				if (this.which_files === 'issues') {
 					return this.eligibleFiles().filter((file) => ISSUE_STATUSES.has(file.filename_status));

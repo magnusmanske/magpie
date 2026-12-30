@@ -71,7 +71,7 @@ Magpie.Views.geograph2commons = {
 	mounted() {
 		Magpie.refreshAuth();
 		const params = new URLSearchParams(window.location.search);
-		if (params.get('server') && this.servers.indexOf(params.get('server')) !== -1) this.server = params.get('server');
+		if (params.get('server') && this.servers.includes(params.get('server'))) this.server = params.get('server');
 		if (params.get('photo_id')) this.photoId = params.get('photo_id');
 		if (params.get('categories')) this.categories = params.get('categories');
 		if (params.get('new_filename')) this.newFilename = params.get('new_filename');
@@ -175,19 +175,24 @@ Magpie.Views.geograph2commons = {
 				? 'https://www.geograph.org.uk' + String(info.profile_link)
 				: photoUrl;
 			const description = [title, comment].filter(Boolean).join('<br/>');
-			let wikitext = '== {{int:filedesc}} ==\n{{Information\n';
-			wikitext += '|Description={{en|1=' + description + '}}\n';
-			wikitext += '|Source=From [' + photoUrl + ' geograph.org.uk]\n';
-			wikitext += '|Date=' + clean(info.taken) + '\n';
-			wikitext += '|Author=[' + profile + ' ' + author + ']\n';
-			wikitext += '|Permission=\n|Other fields=\n}}\n';
+			const lines = [
+				'== {{int:filedesc}} ==',
+				'{{Information',
+				'|Description={{en|1=' + description + '}}',
+				'|Source=From [' + photoUrl + ' geograph.org.uk]',
+				'|Date=' + clean(info.taken),
+				'|Author=[' + profile + ' ' + author + ']',
+				'|Permission=',
+				'|Other fields=',
+				'}}'
+			];
 			const latitude = clean(info.wgs84_lat);
 			const longitude = clean(info.wgs84_long);
 			if (latitude && longitude) {
-				wikitext += '{{Location dec|' + latitude + '|' + longitude + '|source:geograph}}\n';
+				lines.push('{{Location dec|' + latitude + '|' + longitude + '|source:geograph}}');
 			}
-			wikitext += '\n== {{int:license-header}} ==\n{{geograph|' + id + '|' + author + '}}\n';
-			return wikitext;
+			lines.push('', '== {{int:license-header}} ==', '{{geograph|' + id + '|' + author + '}}', '');
+			return lines.join('\n');
 		},
 		async upload() {
 			if (!this.row) return;
