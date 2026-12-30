@@ -1288,7 +1288,7 @@ Magpie.Views.flickr2commons = (function () {
 					wikitext += '\n{{' + this.pd_rationale_template + '}}';
 				}
 				for (const category of categoriesList) {
-					wikitext += '\n[[Category:' + Magpie.commons.ucFirst(category) + ']]';
+					wikitext += '\n[[Category:' + Magpie.ucfirst(category) + ']]';
 				}
 				const footer = this.append_everywhere.trim();
 				if (footer) wikitext = (wikitext + '\n' + footer).trim();

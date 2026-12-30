@@ -141,10 +141,6 @@ Magpie.commons = (function () {
 		titleBlacklistCache,
 		apiUserAgent: API_USER_AGENT,
 
-		ucFirst(text) {
-			return Magpie.ucfirst(text);
-		},
-
 		normalizeTitle(title) {
 			return String(title || '')
 				.normalize('NFC')
@@ -155,7 +151,7 @@ Magpie.commons = (function () {
 
 		/* The key the server uses for a filename. */
 		fileKey(title) {
-			return api.ucFirst(api.normalizeTitle(title).replace(/ /g, '_'));
+			return Magpie.ucfirst(api.normalizeTitle(title).replace(/ /g, '_'));
 		},
 
 		isBlockedFilename(status) {
@@ -272,7 +268,7 @@ Magpie.commons = (function () {
 
 			const job = (async () => {
 				try {
-					const apiTitle = 'File:' + api.ucFirst(key);
+					const apiTitle = 'File:' + Magpie.ucfirst(key);
 					const data = await commonsApi({
 						action: 'query',
 						titles: apiTitle,
