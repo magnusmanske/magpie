@@ -61,8 +61,10 @@ async fn handler(State(state): State<Arc<AppState>>, Params(request): Params<Req
     {
         return bad_request("Invalid language or project");
     }
-    let remove_categories = request.remove_categories.trim();
-    let remove_categories = !remove_categories.is_empty() && remove_categories != "0";
+    let categories = match request.remove_categories.trim() {
+        "" | "0" => text::Categories::Keep,
+        _ => text::Categories::Remove,
+    };
 
     let source = match source::fetch(&state.http, &image, &language, &project).await {
         Ok(source) => source,
@@ -89,7 +91,7 @@ async fn handler(State(state): State<Arc<AppState>>, Params(request): Params<Req
         &image,
         &language,
         &project,
-        remove_categories,
+        categories,
     )
     .await
     {

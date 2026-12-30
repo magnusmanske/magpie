@@ -121,5 +121,7 @@ mod tests {
     fn upper_first_handles_unicode() {
         assert_eq!(upper_first("ä.jpg"), "Ä.jpg");
         assert_eq!(upper_first(""), "");
+        assert_eq!(lower_first("Ä.jpg"), "ä.jpg");
+        assert_eq!(lower_first(""), "");
     }
 }

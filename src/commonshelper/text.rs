@@ -19,6 +19,13 @@ pub struct UploadText {
     pub warnings: Vec<String>,
 }
 
+/// Whether the original categories stay in the generated description.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Categories {
+    Keep,
+    Remove,
+}
+
 pub async fn build(
     http: &reqwest::Client,
     catalog: &Catalog,
@@ -26,7 +33,7 @@ pub async fn build(
     image: &str,
     language: &str,
     project: &str,
-    remove_categories: bool,
+    categories: Categories,
 ) -> Result<UploadText, String> {
     let image = remove_image_namespace(catalog, image);
     let language2 = if language.is_empty() && project == "wikisource" {
@@ -48,7 +55,7 @@ pub async fn build(
         .map_err(|e| e.to_string())?;
     let otrs_data: Vec<String> = otrs_pattern
         .find_iter(&text)
-        .map(|m| m.as_str().to_string())
+        .map(|m| m.as_str().to_owned())
         .collect();
 
     // German OTRS templates are removed from the text and appended later.
@@ -444,7 +451,7 @@ pub async fn build(
         description.insert(0, '\n');
     }
 
-    if remove_categories {
+    if categories == Categories::Remove {
         if let Some(category) = catalog.helper.category_names.get(language) {
             description = remove_category_links(&description, &language2, category);
         }
@@ -530,49 +537,35 @@ pub async fn build(
             description = add_original_description(
                 &description,
                 data.get("Beschreibung").map_or("", |s| s),
-                true,
-                language,
+                Some(language),
             );
-            source = add_original_description(
-                &source,
-                data.get("Quelle").map_or("", |s| s),
-                false,
-                language,
-            );
+            source = add_original_description(&source, data.get("Quelle").map_or("", |s| s), None);
             date = add_original_description2(&date, data.get("Datum").map_or("", |s| s));
             author = format!(
                 "{}.\n{author}",
-                add_original_description(
-                    "",
-                    data.get("Urheber").map_or("", |s| s),
-                    false,
-                    language
-                )
+                add_original_description("", data.get("Urheber").map_or("", |s| s), None)
             )
             .trim()
             .to_string();
             permission = add_original_description(
                 &permission,
                 data.get("Genehmigung").map_or("", |s| s),
-                false,
-                language,
+                None,
             );
             other_versions = add_original_description(
                 &other_versions,
                 data.get("Andere Versionen").map_or("", |s| s),
-                false,
-                language,
+                None,
             );
         }
     } else if language == "de" {
         // Attempt to parse German free text.
-        let (new_description, new_source, new_permission, new_date, new_author) =
-            parse_german(&description, &source, &permission, &date, &author);
-        description = new_description;
-        source = new_source;
-        permission = new_permission;
-        date = new_date;
-        author = new_author;
+        let german = parse_german(&description, &source, &permission, &date, &author);
+        description = german.description;
+        source = german.source;
+        permission = german.permission;
+        date = german.date;
+        author = german.author;
     }
 
     // Remove certain headings.
@@ -601,7 +594,7 @@ pub async fn build(
 
     // Original categories, when they are not removed.
     let mut orig_cats = String::new();
-    if !remove_categories {
+    if categories == Categories::Keep {
         if let Some(category) = catalog.helper.category_names.get(language) {
             orig_cats.push_str(&category_links(&description, &language2, category));
         }
@@ -715,7 +708,7 @@ fn is_good_template(catalog: &Catalog, template: &str) -> bool {
 
 fn fix_self_template(catalog: &Catalog, template: &str, text: &str) -> String {
     let lower = template.to_lowercase();
-    if lower != "pd" && lower != "gfdl" {
+    if !matches!(lower.as_str(), "pd" | "gfdl") {
         return template.to_string();
     }
     let text = text.to_lowercase().replace(' ', "");
@@ -761,7 +754,7 @@ fn fix_localized_info_table(language: &str, data: &mut BTreeMap<String, String>)
     }
 }
 
-fn add_original_description(desc: &str, orig: &str, translate: bool, language: &str) -> String {
+fn add_original_description(desc: &str, orig: &str, language: Option<&str>) -> String {
     let orig = orig.trim();
     if orig.is_empty() {
         return desc.to_string();
@@ -770,10 +763,10 @@ fn add_original_description(desc: &str, orig: &str, translate: bool, language: &
     if desc.is_empty() {
         return orig.to_string();
     }
-    if translate {
-        return format!("{{{{{language}|{orig}<br/>\n{desc}}}}}");
+    match language {
+        Some(language) => format!("{{{{{language}|{orig}<br/>\n{desc}}}}}"),
+        None => format!("{desc}<br/>\n(Original text : ''{orig}'')"),
     }
-    format!("{desc}<br/>\n(Original text : ''{orig}'')")
 }
 
 fn add_original_description2(desc: &str, orig: &str) -> String {
@@ -796,13 +789,21 @@ fn add_br(first: &str, second: &str) -> String {
     }
 }
 
+struct GermanFreeText {
+    description: String,
+    source: String,
+    permission: String,
+    date: String,
+    author: String,
+}
+
 fn parse_german(
     description: &str,
     source: &str,
     permission: &str,
     date: &str,
     author: &str,
-) -> (String, String, String, String, String) {
+) -> GermanFreeText {
     let beginnings = ['*', '\'', ' '];
     let continuations = ['\'', ':', ' '];
     let mut description_out = String::new();
@@ -831,16 +832,16 @@ fn parse_german(
         let key = key.to_uppercase();
         let line = upper_first(line.trim());
         match key.as_str() {
-            "QUELLE" => source = add_original_description(&source, &line, false, ""),
+            "QUELLE" => source = add_original_description(&source, &line, None),
             "LIZENZSTATUS" | "LIZENZ" => {
-                permission = add_original_description(&permission, &line, false, "")
+                permission = add_original_description(&permission, &line, None)
             }
             "DATUM" => date = add_br(&line, &date),
             "FOTOGRAF" | "ZEICHNER" | "FOTOGRAF/ZEICHNER" => author = add_br(&line, &author),
             "BESCHREIBUNG" | "BILDBESCHREIBUNG" => {
                 description_out = format!(
                     "{}\n",
-                    add_original_description(&description_out, &line, false, "")
+                    add_original_description(&description_out, &line, None)
                 );
             }
             _ => {
@@ -849,22 +850,17 @@ fn parse_german(
             }
         }
     }
-    (
-        description_out.trim().to_string(),
+    GermanFreeText {
+        description: description_out.trim().to_string(),
         source,
         permission,
         date,
         author,
-    )
+    }
 }
 
-fn category_regex(language2: &str, category: &str, capture: bool) -> Option<Regex> {
-    let body = if capture {
-        format!("({category}:.*?)")
-    } else {
-        format!("{category}:.*?")
-    };
-    let pattern = format!(r"\[\[:{}:{}]]", regex::escape(language2), body);
+fn category_regex(language2: &str, category: &str) -> Option<Regex> {
+    let pattern = format!(r"\[\[:{}:({category}:.*?)]]", regex::escape(language2));
     RegexBuilder::new(&pattern)
         .case_insensitive(true)
         .build()
@@ -872,14 +868,14 @@ fn category_regex(language2: &str, category: &str, capture: bool) -> Option<Rege
 }
 
 fn remove_category_links(text: &str, language2: &str, category: &str) -> String {
-    match category_regex(language2, category, false) {
+    match category_regex(language2, category) {
         Some(regex) => regex.replace_all(text, "").into_owned(),
         None => text.to_string(),
     }
 }
 
 fn category_links(text: &str, language2: &str, category: &str) -> String {
-    let Some(regex) = category_regex(language2, category, true) else {
+    let Some(regex) = category_regex(language2, category) else {
         return String::new();
     };
     regex
@@ -946,8 +942,7 @@ fn extract_template(text: &str, name: &str) -> Option<Template> {
     let mut depth = 1usize;
     let mut index = after_name;
     let bytes = text.as_bytes();
-    let end;
-    loop {
+    let end = loop {
         if index + 1 >= bytes.len() {
             return None;
         }
@@ -960,13 +955,12 @@ fn extract_template(text: &str, name: &str) -> Option<Template> {
                 depth -= 1;
                 index += 2;
                 if depth == 0 {
-                    end = index;
-                    break;
+                    break index;
                 }
             }
             _ => index += 1,
         }
-    }
+    };
     let body = &text[start + 2..end - 2];
     let fields = split_top_level(body).into_iter().skip(1).collect();
     Some(Template {
@@ -980,15 +974,15 @@ fn split_top_level(body: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
     let mut current = String::new();
-    let mut chars = body.char_indices().peekable();
-    while let Some((_, c)) = chars.next() {
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
-            '{' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
+            '{' if chars.peek().is_some_and(|next| *next == '{') => {
                 chars.next();
                 depth += 1;
                 current.push_str("{{");
             }
-            '}' if chars.peek().is_some_and(|(_, next)| *next == '}') => {
+            '}' if chars.peek().is_some_and(|next| *next == '}') => {
                 chars.next();
                 depth = depth.saturating_sub(1);
                 current.push_str("}}");
@@ -1065,14 +1059,14 @@ mod tests {
 
     #[test]
     fn descriptions_are_combined_like_php() {
-        assert_eq!(add_original_description("", "orig", false, "de"), "orig");
-        assert_eq!(add_original_description("desc", "", false, "de"), "desc");
+        assert_eq!(add_original_description("", "orig", None), "orig");
+        assert_eq!(add_original_description("desc", "", None), "desc");
         assert_eq!(
-            add_original_description("desc", "orig", false, "de"),
+            add_original_description("desc", "orig", None),
             "desc<br/>\n(Original text : ''orig'')"
         );
         assert_eq!(
-            add_original_description("desc", "orig", true, "de"),
+            add_original_description("desc", "orig", Some("de")),
             "{{de|orig<br/>\ndesc}}"
         );
         assert_eq!(
@@ -1103,16 +1097,29 @@ mod tests {
     }
 
     #[test]
+    fn category_links_are_extracted_and_removed() {
+        let text = "[[Category:Foo]] [[:de:Kategorie:Bar]]";
+        assert_eq!(
+            remove_category_links(text, "de", "Kategorie"),
+            "[[Category:Foo]] "
+        );
+        assert_eq!(
+            category_links(text, "de", "Kategorie"),
+            "[[Kategorie:Bar]]\n"
+        );
+    }
+
+    #[test]
     fn german_free_text_is_parsed() {
-        let (description, source, _, _, _) = parse_german(
+        let parsed = parse_german(
             "Beschreibung: Ein Haus\nQuelle: Eigenes Foto\nSonstiges",
             "",
             "",
             "",
             "",
         );
-        assert!(description.contains("Ein Haus"));
-        assert!(description.contains("Sonstiges"));
-        assert_eq!(source, "Eigenes Foto");
+        assert!(parsed.description.contains("Ein Haus"));
+        assert!(parsed.description.contains("Sonstiges"));
+        assert_eq!(parsed.source, "Eigenes Foto");
     }
 }
