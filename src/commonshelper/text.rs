@@ -63,7 +63,6 @@ where
 {
     let image = remove_image_namespace(catalog, image);
     let language2 = interwiki_language(language, project);
-    let mut warnings = Vec::new();
 
     let PreparedText {
         text: source_text,
@@ -92,323 +91,38 @@ where
     );
     let date = build_date(&first_date, &last_date);
 
-    // Licensing.
-    let mut is_good = false;
-    let mut licenses: BTreeMap<String, String> = BTreeMap::new();
-    let mut license_params: BTreeMap<String, String> = BTreeMap::new();
-    let mut permission: BTreeMap<String, String> = BTreeMap::new();
-    let mut self_params: Vec<String> = Vec::new();
-
     if text.contains("{{Fair use bâtiment récent") {
         return Err("Template prevents transfer to Commons!".to_string());
     }
 
-    let mut templates = source.templates.clone();
-    let lower_text = text.to_lowercase();
-    for (indicator, template) in &catalog.common.license_indicators {
-        if lower_text.contains(indicator.as_str()) {
-            templates.push(template.clone());
-        }
-    }
-
-    // The self/self2 orgy.
-    let author_field = Regex::new(r"^\s*(migration|author)\s*=").map_err(|e| e.to_string())?;
-    if let Some(found) =
-        extract_template(&text, "self").or_else(|| extract_template(&text, "self2"))
-    {
-        for value in &found.fields {
-            let mut value = value.clone();
-            let commons_name = catalog.commons_template(language, &value);
-            if commons_name != upper_first(&value) && !commons_name.contains('|') {
-                value = commons_name;
-            }
-            if !author_field.is_match(&value) {
-                value = upper_first(&value);
-            }
-            self_params.push(value);
-        }
-        text = format!("{}{}", found.before, found.after);
-        let mut keep = Vec::new();
-        for template in templates {
-            if catalog.helper.deprecated_licenses.contains(&template) {
-                keep.push(template);
-            } else if self_params.contains(&template) || template == "Self" || template == "Self2" {
-                if let Some(permission_text) = catalog.helper.permission_texts.get(&template) {
-                    is_good = true;
-                    permission.insert(permission_text.clone(), permission_text.clone());
-                } else if is_good_template(catalog, &template) {
-                    let upper = template.to_uppercase();
-                    permission.insert(upper.clone(), upper);
-                    is_good = true;
-                }
-            } else {
-                keep.push(template);
-            }
-        }
-        templates = keep;
-    }
-
-    for original in &templates {
-        let template = fix_self_template(
-            catalog,
-            &catalog.commons_template(language, original),
-            &text,
-        );
-        if catalog.helper.info_templates.contains(&template)
-            || catalog
-                .helper
-                .info_template_names
-                .values()
-                .any(|name| name == &template)
-        {
-            continue;
-        }
-        let title = format!("Template:{}", upper_first(&template));
-
-        // The parameters as they stood in the original text.
-        let pattern = ["\\{\\{", &template_pattern(original), "\\|([^\\}]*)\\}\\}"].concat();
-        let params = Regex::new(&pattern)
-            .ok()
-            .and_then(|regex| regex.captures(&text))
-            .and_then(|captures| captures.get(1))
-            .map_or_else(String::new, |m| m.as_str().to_string());
-        license_params.insert(title.clone(), params.clone());
-
-        if title.contains('|') {
-            let (name, rest) = title.split_once('|').unwrap_or((&title, ""));
-            let stitched = format!("{rest}|{params}");
-            license_params.insert(name.to_string(), stitched.clone());
-            license_params.insert(title.clone(), stitched);
-            licenses.insert(name.to_string(), name.to_string());
-        } else {
-            licenses.insert(title.clone(), title.clone());
-        }
-
-        // Remove every occurrence of the local template from the text.
-        let pattern = ["\\{\\{", &template_pattern(original), "[^\\}]*\\}\\}"].concat();
-        if let Ok(regex) = RegexBuilder::new(&pattern).case_insensitive(true).build() {
-            text = regex.replace_all(&text, "").into_owned();
-        }
-
-        let upper = template.to_uppercase();
-        if catalog
-            .helper
-            .deprecated_licenses
-            .contains(&upper_first(&template))
-            && project == "wikipedia"
-        {
-            // Deprecated on Wikipedia; do not count it as a free license.
-        } else if let Some(permission_text) =
-            catalog.helper.permission_texts.get(&upper_first(&template))
-        {
-            permission.insert(permission_text.clone(), permission_text.clone());
-            is_good = true;
-        } else if is_good_template(catalog, &template) {
-            permission.insert(upper.clone(), upper);
-            is_good = true;
-        }
-    }
-
-    // Categories and templates that forbid a transfer.
-    for category in &source.categories {
-        for prevent in &catalog.helper.prevent_transfer_categories {
-            if category.starts_with(prevent) {
-                is_good = false;
-                warnings.push(format!(
-                    "Presence of category \"{category}\" prevents transfer to Commons!"
-                ));
-                break;
-            }
-        }
-    }
-    for template in &templates {
-        for prevent in &catalog.helper.prevent_transfer_templates {
-            if template.starts_with(prevent) {
-                is_good = false;
-                warnings.push(format!(
-                    "Presence of template \"{template}\" prevents transfer to Commons!"
-                ));
-                break;
-            }
-        }
-    }
-
-    if let Some(gfdl12) = catalog.helper.permission_texts.get("GFDL 1.2")
-        && permission.contains_key(gfdl12)
-        && let Some(gfdl) = catalog.helper.permission_texts.get("GFDL")
-    {
-        permission.remove(gfdl);
-    }
-
-    // Templates that only exist locally.
-    for ignored in &catalog.helper.ignore_local_templates {
-        let local = format!("Template:{}", upper_first(ignored));
-        licenses.retain(|_, value| value != &local);
-        permission.remove(&ignored.to_uppercase());
-    }
+    // Licensing.
+    let mut licensing = Licensing::default();
+    let templates = license_templates(catalog, source, &text);
+    let templates = licensing.apply_self_template(catalog, language, &mut text, templates)?;
+    licensing.collect_template_licenses(catalog, language, project, &mut text, &templates);
+    licensing.check_prevent_transfer(catalog, source, &templates);
+    licensing.drop_redundant_gfdl_permission(catalog);
+    licensing.remove_ignored_local_templates(catalog);
 
     // Which of these license templates exist on Commons?
-    let candidates: Vec<String> = licenses.values().cloned().collect();
+    let candidates: Vec<String> = licensing.licenses.values().cloned().collect();
     let existing = existing_templates(candidates.clone()).await;
-    let mut licenses2: Vec<String> = candidates
-        .into_iter()
-        .filter(|title| existing.contains(&normalise_title(title)))
-        .collect();
-    for license in &mut licenses2 {
-        if let Some(params) = license_params.get(license).filter(|p| !p.is_empty()) {
-            let params = params.trim_end_matches('|');
-            *license = format!("{license}|{params}");
-        }
-    }
-
-    // Stitch the licenses back together, and drop the parameters of the
-    // self templates from the license list.
-    let mut combined: BTreeMap<String, String> = BTreeMap::new();
-    let mut self_subs: Vec<String> = Vec::new();
-    for license in &licenses2 {
-        let base = license.split('|').next().unwrap_or(license).to_string();
-        licenses.remove(&base);
-        let name = license
-            .split_once(':')
-            .map_or(license.as_str(), |(_, rest)| rest);
-        let lower = name.to_lowercase();
-        combined.insert(lower.clone(), format!("{{{{{name}}}}}"));
-        if lower.starts_with("self|") || lower.starts_with("self2|") {
-            let parts: Vec<&str> = name.split('|').collect();
-            self_subs.push("lang".to_string());
-            if lower.starts_with("self2|") {
-                self_subs.push("self".to_string());
-            }
-            for value in parts.iter().skip(1) {
-                self_subs.push(value.to_lowercase());
-                self_subs.push(value.split('-').next().unwrap_or(value).to_lowercase());
-            }
-        }
-    }
-    if combined.contains_key("cc-by-sa-any") {
-        combined.retain(|key, _| !key.starts_with("cc-by-sa") || key == "cc-by-sa-any");
-    }
-    for sub in &self_subs {
-        combined.remove(sub);
-    }
-    combined.retain(|key, _| key != "self" && key != "self2");
-
-    let mut license = combined.values().cloned().collect::<Vec<_>>().join("\n");
-    if !licenses.is_empty() {
-        let missing: Vec<&str> = licenses.values().map(String::as_str).collect();
-        license.push_str(&format!(
-            "\n<!-- Templates \"{}\" were used in the original description page as well , but do not appear to exist on commons. -->",
-            missing.join("\", \"")
-        ));
-    }
-
-    // Language-specific self templates.
-    if language == "en" {
-        license = license.replace(
-            "{{GFDL-self}}",
-            &format!("{{{{GFDL-user-en-no-disclaimers|{original_uploader}}}}}"),
-        );
-    }
-    if language == "sr" {
-        license = license.replace(
-            "{{GFDL-self}}",
-            &format!("{{{{GFDL-user-w|sr|Wikipedia|{original_uploader}}}}}"),
-        );
-    } else {
-        license = license.replace(
-            "{{GFDL-self}}",
-            &format!("{{{{GFDL-user-{language}|{original_uploader}}}}}"),
-        );
-    }
-    license = replace_regex(
-        &license,
-        r"\{\{PD-self(\|date=[\w\s]+)?\}\}",
-        &format!("{{{{PD-user-w|{language}|{project}|{original_uploader}}}}}"),
+    let licenses2 = filter_existing_licenses(candidates, &licensing.license_params, &existing);
+    let license = combine_licenses(&licenses2, &mut licensing.licenses);
+    let mut license = rewrite_license(
+        catalog,
+        language,
+        project,
+        &original_uploader,
+        license,
+        &licensing.self_params,
     );
-    for needle in [
-        "{{GFDL-with-disclaimers}}",
-        "{{GFDL-en}}",
-        "{{GFDL-it}}",
-        "{{GFDL 1.2}}",
-        "{{GFDL-1.2-en}}",
-    ] {
-        if contains_ci(&license, needle) {
-            license = license.replace("{{GFDL}}", "").trim().to_string();
-        }
-    }
-    if contains_ci(&license, "{{GFDL-Utente}}") {
-        license = license.trim().replace(
-            "{{GFDL-Utente}}",
-            &format!("{{{{GFDL-user-it|{original_uploader}}}}}"),
-        );
-    }
-    if contains_ci(&license, "{{GFDL-user-en-no-disclaimers}}") {
-        license = license
-            .replace("{{GFDL-self-no-disclaimers}}", "")
-            .trim()
-            .to_string();
-    }
-    if contains_ci(&license, "{{GFDL-user-en-with-disclaimers}}") {
-        license = license.replace("{{GFDL-self-en}}", "").trim().to_string();
-    }
-    license = license.replace(
-        "-disclaimers}}",
-        &(format!("-disclaimers|{original_uploader}") + "}}"),
-    );
-
-    if !self_params.is_empty() {
-        license.push_str(&format!("\n{{{{self|{}}}}}", self_params.join("|")));
-    }
-
-    // Pseudo-duplicate licenses such as GFDL and GFDL-self.
-    for (keep, drop) in &catalog.helper.license_dupes {
-        if !contains_ci(&license, &format!("{{{{{keep}")) {
-            continue;
-        }
-        license = license
-            .replace(&format!("{{{{{drop}}}}}"), "")
-            .trim()
-            .to_string();
-        license = license.replace("\n\n", "\n").trim().to_string();
-    }
-
-    let mut permission = permission.into_values().collect::<Vec<_>>().join("; ");
-    if !permission.is_empty() {
-        permission.push('.');
-    }
+    let mut permission = join_permission(licensing.permission);
 
     // Description.
-    let mut description = text.trim().to_string();
-    loop {
-        let before = description.clone();
-        if description.starts_with('=') {
-            description = description
-                .split_once('\n')
-                .map_or(String::new(), |(_, rest)| rest.trim().to_string());
-            continue;
-        }
-        let mut lines: Vec<&str> = description.split('\n').collect();
-        match lines.pop() {
-            Some(last) if !last.starts_with('=') => lines.push(last),
-            _ => {}
-        }
-        description = lines.join("\n").trim().to_string();
-        if description == before {
-            break;
-        }
-    }
-    if description.starts_with('*') || description.starts_with('#') {
-        description.insert(0, '\n');
-    }
-
+    let mut description = strip_description_headings(&text);
     if categories == Categories::Remove {
-        if let Some(category) = catalog.helper.category_names.get(language) {
-            description = remove_category_links(&description, &language2, category);
-        }
-        if let Some(category) = catalog.helper.category_names.get("en") {
-            description = remove_category_links(&description, &language2, category);
-        }
-        description = description.trim().to_string();
+        description = remove_source_categories(&description, catalog, language, &language2);
     }
 
     if description.starts_with("{{NowCommons") {
@@ -426,85 +140,26 @@ where
     let mut source = source_link;
     let mut date = date;
     if let Some(info_name) = catalog.helper.info_template_names.get(language) {
-        let info = format!("{{{{{info_name}");
-        let info_pattern = RegexBuilder::new(&regex::escape(&info))
-            .case_insensitive(true)
-            .build()
-            .ok();
-        if let Some(found) = info_pattern
-            .as_ref()
-            .and_then(|regex| regex.find(&description))
-        {
-            let d2 = format!("{info}{}", &description[found.end()..]);
-            let d2 = d2.replace("|\n", "\n|").replace("\n\n", "\n");
-            let mut rest_lines: Vec<String> = Vec::new();
-            let mut mode_in = true;
-            let mut key = String::new();
-            let mut cat = String::new();
-            let mut data: BTreeMap<String, String> = [
-                "Beschreibung",
-                "Quelle",
-                "Urheber",
-                "Datum",
-                "Genehmigung",
-                "Andere Versionen",
-            ]
-            .into_iter()
-            .map(|k| (k.to_string(), String::new()))
-            .collect();
-            for line in d2.split('\n') {
-                if !mode_in {
-                    rest_lines.push(line.to_string());
-                    continue;
-                }
-                let line = line.trim();
-                if line == "}}" {
-                    map_information_key(catalog, &mut key);
-                    if !key.is_empty() && !cat.is_empty() {
-                        data.insert(key.clone(), cat.clone());
-                    }
-                    mode_in = false;
-                    continue;
-                }
-                if !line.starts_with('|') {
-                    cat.push('\n');
-                    cat.push_str(line);
-                    continue;
-                }
-                map_information_key(catalog, &mut key);
-                if !key.is_empty() && !cat.is_empty() {
-                    data.insert(key.clone(), cat.clone());
-                }
-                let (k, v) = line.split_once('=').unwrap_or((line, ""));
-                key = k.trim_start_matches('|').trim().to_string();
-                cat = v.trim().to_string();
-            }
-            if !cat.is_empty() {
-                data.insert(key.clone(), cat);
-            }
-            description = rest_lines.join("\n");
-            fix_localized_info_table(language, &mut data);
+        if let Some(info) = parse_information_template(catalog, language, info_name, &description) {
+            let data = &info.fields;
             description = add_original_description(
-                &description,
-                data.get("Beschreibung").map_or("", |s| s),
+                &info.rest,
+                information_field(data, "Beschreibung"),
                 Some(language),
             );
-            source = add_original_description(&source, data.get("Quelle").map_or("", |s| s), None);
-            date = add_original_date(&date, data.get("Datum").map_or("", |s| s));
+            source = add_original_description(&source, information_field(data, "Quelle"), None);
+            date = add_original_date(&date, information_field(data, "Datum"));
             author = format!(
                 "{}.\n{author}",
-                add_original_description("", data.get("Urheber").map_or("", |s| s), None)
+                add_original_description("", information_field(data, "Urheber"), None,)
             )
             .trim()
             .to_string();
-            permission = add_original_description(
-                &permission,
-                data.get("Genehmigung").map_or("", |s| s),
-                None,
-            );
+            permission =
+                add_original_description(&permission, information_field(data, "Genehmigung"), None);
             other_versions = add_original_description(
                 &other_versions,
-                data.get("Andere Versionen").map_or("", |s| s),
+                information_field(data, "Andere Versionen"),
                 None,
             );
         }
@@ -518,16 +173,7 @@ where
         author = german.author;
     }
 
-    // Remove certain headings.
-    let mut kept = Vec::new();
-    for line in description.split('\n') {
-        let heading = line.replace('=', "").trim().to_lowercase();
-        if catalog.helper.bad_headings.contains(&heading) {
-            continue;
-        }
-        kept.push(line);
-    }
-    description = kept.join("\n").trim().to_string();
+    description = remove_bad_headings(catalog, &description);
 
     // Final fixes.
     if description.is_empty() {
@@ -543,29 +189,12 @@ where
     permission = format!("{permission}\n{otrs_orig}").trim().to_string();
 
     // Original categories, when they are not removed.
-    let mut orig_cats = String::new();
-    if categories == Categories::Keep {
-        if let Some(category) = catalog.helper.category_names.get(language) {
-            orig_cats.push_str(&category_links(&description, &language2, category));
-        }
-        if let Some(category) = catalog.helper.category_names.get("en") {
-            orig_cats.push_str(&category_links(&description, &language2, category));
-        }
-    }
+    let orig_cats = match categories {
+        Categories::Keep => original_category_links(&description, catalog, language, &language2),
+        Categories::Remove => String::new(),
+    };
 
-    if let Some(found) = RegexBuilder::new(&regex::escape("{{Nach Commons verschieben (bestätigt)"))
-        .case_insensitive(true)
-        .build()
-        .ok()
-        .and_then(|regex| regex.find(&description))
-    {
-        let after = &description[found.end()..];
-        if let Some((_, rest)) = after.split_once("}}") {
-            description = format!("{}{}", &description[..found.start()], rest)
-                .trim()
-                .to_string();
-        }
-    }
+    description = remove_confirmed_move(&description);
 
     let mut fin = String::from("__NOTOC__\n");
     if orig_cats.is_empty() {
@@ -584,39 +213,17 @@ where
     license = otrs_pattern.replace_all(&license, "").into_owned();
     license = license.replace("$$UPLOADER$$", &author_links);
 
-    let mut out = format!(
+    let out = format!(
         "\n== {{{{int:filedesc}}}} ==\n{{{{Information\n|Description={description}\n|Source={source}\n|Date={date}\n\
          |Author={author}\n|Permission={permission}\n|other_versions={other_versions}\n}}}}\n\n\
          == {{{{int:license-header}}}} ==\n{license}\n\n== {{{{Original upload log}}}} ==\n{orig_desc_link}\n{log}\n{fin}"
     );
-
-    // Remove categories Commons does not want.
-    for category in ["Hidden categories", "Stub icons"] {
-        out = replace_ci(&out, &format!("[[Category:{category}]]"), "");
-        out = replace_ci(
-            &out,
-            &format!("[[Category:{}]]", category.replace(' ', "_")),
-            "",
-        );
-    }
-    out = replace_ci(&out, "{{PD}}", "");
-    out = out.replace("|Migration=relicense", "|migration=relicense");
-    out = replace_regex(
-        &out,
-        &format!(r"\[\[(:{}:[^|\]]+)\]\]", regex::escape(&language2)),
-        "[[$1|]]",
-    );
-    out = replace_ci(&out, "[[:wikiversity:beta:", "[[:betawikiversity:");
-    if !otrs_orig.is_empty() {
-        out = out.replace("{{OTRS}}", "");
-    }
-    out = out.replace("Http://", "http://");
-    out = out.replace('\t', "");
+    let out = finalise_output(out, &language2, &otrs_orig);
 
     Ok(UploadText {
         text: out,
-        is_good,
-        warnings,
+        is_good: licensing.is_good,
+        warnings: licensing.warnings,
     })
 }
 
@@ -773,6 +380,544 @@ fn build_date(first_date: &str, last_date: &str) -> String {
     } else {
         format!("{last} (first version); {first} (last version)")
     }
+}
+
+/// License, permission, and warning state collected while processing templates.
+#[derive(Default)]
+struct Licensing {
+    is_good: bool,
+    licenses: BTreeMap<String, String>,
+    license_params: BTreeMap<String, String>,
+    permission: BTreeMap<String, String>,
+    self_params: Vec<String>,
+    warnings: Vec<String>,
+}
+
+fn license_templates(catalog: &Catalog, source: &SourceInfo, text: &str) -> Vec<String> {
+    let mut templates = source.templates.clone();
+    let lower_text = text.to_lowercase();
+    for (indicator, template) in &catalog.common.license_indicators {
+        if lower_text.contains(indicator.as_str()) {
+            templates.push(template.clone());
+        }
+    }
+    templates
+}
+
+impl Licensing {
+    fn apply_self_template(
+        &mut self,
+        catalog: &Catalog,
+        language: &str,
+        text: &mut String,
+        templates: Vec<String>,
+    ) -> Result<Vec<String>, String> {
+        // The self/self2 orgy.
+        let author_field = Regex::new(r"^\s*(migration|author)\s*=").map_err(|e| e.to_string())?;
+        let mut templates = templates;
+        if let Some(found) =
+            extract_template(text, "self").or_else(|| extract_template(text, "self2"))
+        {
+            for value in &found.fields {
+                let mut value = value.clone();
+                let commons_name = catalog.commons_template(language, &value);
+                if commons_name != upper_first(&value) && !commons_name.contains('|') {
+                    value = commons_name;
+                }
+                if !author_field.is_match(&value) {
+                    value = upper_first(&value);
+                }
+                self.self_params.push(value);
+            }
+            *text = format!("{}{}", found.before, found.after);
+            let mut keep = Vec::new();
+            for template in templates {
+                if catalog.helper.deprecated_licenses.contains(&template) {
+                    keep.push(template);
+                } else if self.self_params.contains(&template)
+                    || template == "Self"
+                    || template == "Self2"
+                {
+                    if let Some(permission_text) = catalog.helper.permission_texts.get(&template) {
+                        self.is_good = true;
+                        self.permission
+                            .insert(permission_text.clone(), permission_text.clone());
+                    } else if is_good_template(catalog, &template) {
+                        let upper = template.to_uppercase();
+                        self.permission.insert(upper.clone(), upper);
+                        self.is_good = true;
+                    }
+                } else {
+                    keep.push(template);
+                }
+            }
+            templates = keep;
+        }
+        Ok(templates)
+    }
+
+    fn collect_template_licenses(
+        &mut self,
+        catalog: &Catalog,
+        language: &str,
+        project: &str,
+        text: &mut String,
+        templates: &[String],
+    ) {
+        for original in templates {
+            let template =
+                fix_self_template(catalog, &catalog.commons_template(language, original), text);
+            if catalog.helper.info_templates.contains(&template)
+                || catalog
+                    .helper
+                    .info_template_names
+                    .values()
+                    .any(|name| name == &template)
+            {
+                continue;
+            }
+            let title = format!("Template:{}", upper_first(&template));
+
+            // The parameters as they stood in the original text.
+            let pattern = ["\\{\\{", &template_pattern(original), "\\|([^\\}]*)\\}\\}"].concat();
+            let params = Regex::new(&pattern)
+                .ok()
+                .and_then(|regex| regex.captures(text.as_str()))
+                .and_then(|captures| captures.get(1))
+                .map_or_else(String::new, |m| m.as_str().to_string());
+            self.license_params.insert(title.clone(), params.clone());
+
+            if title.contains('|') {
+                let (name, rest) = title.split_once('|').unwrap_or((&title, ""));
+                let stitched = format!("{rest}|{params}");
+                self.license_params
+                    .insert(name.to_string(), stitched.clone());
+                self.license_params.insert(title.clone(), stitched);
+                self.licenses.insert(name.to_string(), name.to_string());
+            } else {
+                self.licenses.insert(title.clone(), title.clone());
+            }
+
+            // Remove every occurrence of the local template from the text.
+            let pattern = ["\\{\\{", &template_pattern(original), "[^\\}]*\\}\\}"].concat();
+            if let Ok(regex) = RegexBuilder::new(&pattern).case_insensitive(true).build() {
+                let replaced = regex.replace_all(text.as_str(), "").into_owned();
+                *text = replaced;
+            }
+
+            let upper = template.to_uppercase();
+            if catalog
+                .helper
+                .deprecated_licenses
+                .contains(&upper_first(&template))
+                && project == "wikipedia"
+            {
+                // Deprecated on Wikipedia; do not count it as a free license.
+            } else if let Some(permission_text) =
+                catalog.helper.permission_texts.get(&upper_first(&template))
+            {
+                self.permission
+                    .insert(permission_text.clone(), permission_text.clone());
+                self.is_good = true;
+            } else if is_good_template(catalog, &template) {
+                self.permission.insert(upper.clone(), upper);
+                self.is_good = true;
+            }
+        }
+    }
+
+    fn check_prevent_transfer(
+        &mut self,
+        catalog: &Catalog,
+        source: &SourceInfo,
+        templates: &[String],
+    ) {
+        // Categories and templates that forbid a transfer.
+        for category in &source.categories {
+            for prevent in &catalog.helper.prevent_transfer_categories {
+                if category.starts_with(prevent) {
+                    self.is_good = false;
+                    self.warnings.push(format!(
+                        "Presence of category \"{category}\" prevents transfer to Commons!"
+                    ));
+                    break;
+                }
+            }
+        }
+        for template in templates {
+            for prevent in &catalog.helper.prevent_transfer_templates {
+                if template.starts_with(prevent) {
+                    self.is_good = false;
+                    self.warnings.push(format!(
+                        "Presence of template \"{template}\" prevents transfer to Commons!"
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+
+    fn drop_redundant_gfdl_permission(&mut self, catalog: &Catalog) {
+        if let Some(gfdl12) = catalog.helper.permission_texts.get("GFDL 1.2")
+            && self.permission.contains_key(gfdl12)
+            && let Some(gfdl) = catalog.helper.permission_texts.get("GFDL")
+        {
+            self.permission.remove(gfdl);
+        }
+    }
+
+    fn remove_ignored_local_templates(&mut self, catalog: &Catalog) {
+        // Templates that only exist locally.
+        for ignored in &catalog.helper.ignore_local_templates {
+            let local = format!("Template:{}", upper_first(ignored));
+            self.licenses.retain(|_, value| value != &local);
+            self.permission.remove(&ignored.to_uppercase());
+        }
+    }
+}
+
+fn filter_existing_licenses(
+    candidates: Vec<String>,
+    license_params: &BTreeMap<String, String>,
+    existing: &HashSet<String>,
+) -> Vec<String> {
+    candidates
+        .into_iter()
+        .filter(|title| existing.contains(&normalise_title(title)))
+        .map(
+            |title| match license_params.get(&title).filter(|p| !p.is_empty()) {
+                Some(params) => {
+                    let params = params.trim_end_matches('|');
+                    format!("{title}|{params}")
+                }
+                None => title,
+            },
+        )
+        .collect()
+}
+
+fn combine_licenses(licenses2: &[String], licenses: &mut BTreeMap<String, String>) -> String {
+    // Stitch the licenses back together, and drop the parameters of the
+    // self templates from the license list.
+    let mut combined: BTreeMap<String, String> = BTreeMap::new();
+    let mut self_subs: Vec<String> = Vec::new();
+    for license in licenses2 {
+        let base = license.split('|').next().unwrap_or(license).to_string();
+        licenses.remove(&base);
+        let name = license
+            .split_once(':')
+            .map_or(license.as_str(), |(_, rest)| rest);
+        let lower = name.to_lowercase();
+        combined.insert(lower.clone(), format!("{{{{{name}}}}}"));
+        if lower.starts_with("self|") || lower.starts_with("self2|") {
+            let parts: Vec<&str> = name.split('|').collect();
+            self_subs.push("lang".to_string());
+            if lower.starts_with("self2|") {
+                self_subs.push("self".to_string());
+            }
+            for value in parts.iter().skip(1) {
+                self_subs.push(value.to_lowercase());
+                self_subs.push(value.split('-').next().unwrap_or(value).to_lowercase());
+            }
+        }
+    }
+    if combined.contains_key("cc-by-sa-any") {
+        combined.retain(|key, _| !key.starts_with("cc-by-sa") || key == "cc-by-sa-any");
+    }
+    for sub in &self_subs {
+        combined.remove(sub);
+    }
+    combined.retain(|key, _| key != "self" && key != "self2");
+
+    let mut license = combined.values().cloned().collect::<Vec<_>>().join("\n");
+    if !licenses.is_empty() {
+        let missing: Vec<&str> = licenses.values().map(String::as_str).collect();
+        license.push_str(&format!(
+            "\n<!-- Templates \"{}\" were used in the original description page as well , but do not appear to exist on commons. -->",
+            missing.join("\", \"")
+        ));
+    }
+    license
+}
+
+fn rewrite_license(
+    catalog: &Catalog,
+    language: &str,
+    project: &str,
+    original_uploader: &str,
+    mut license: String,
+    self_params: &[String],
+) -> String {
+    // Language-specific self templates.
+    if language == "en" {
+        license = license.replace(
+            "{{GFDL-self}}",
+            &format!("{{{{GFDL-user-en-no-disclaimers|{original_uploader}}}}}"),
+        );
+    }
+    if language == "sr" {
+        license = license.replace(
+            "{{GFDL-self}}",
+            &format!("{{{{GFDL-user-w|sr|Wikipedia|{original_uploader}}}}}"),
+        );
+    } else {
+        license = license.replace(
+            "{{GFDL-self}}",
+            &format!("{{{{GFDL-user-{language}|{original_uploader}}}}}"),
+        );
+    }
+    license = replace_regex(
+        &license,
+        r"\{\{PD-self(\|date=[\w\s]+)?\}\}",
+        &format!("{{{{PD-user-w|{language}|{project}|{original_uploader}}}}}"),
+    );
+    for needle in [
+        "{{GFDL-with-disclaimers}}",
+        "{{GFDL-en}}",
+        "{{GFDL-it}}",
+        "{{GFDL 1.2}}",
+        "{{GFDL-1.2-en}}",
+    ] {
+        if contains_ci(&license, needle) {
+            license = license.replace("{{GFDL}}", "").trim().to_string();
+        }
+    }
+    if contains_ci(&license, "{{GFDL-Utente}}") {
+        license = license.trim().replace(
+            "{{GFDL-Utente}}",
+            &format!("{{{{GFDL-user-it|{original_uploader}}}}}"),
+        );
+    }
+    if contains_ci(&license, "{{GFDL-user-en-no-disclaimers}}") {
+        license = license
+            .replace("{{GFDL-self-no-disclaimers}}", "")
+            .trim()
+            .to_string();
+    }
+    if contains_ci(&license, "{{GFDL-user-en-with-disclaimers}}") {
+        license = license.replace("{{GFDL-self-en}}", "").trim().to_string();
+    }
+    license = license.replace(
+        "-disclaimers}}",
+        &(format!("-disclaimers|{original_uploader}") + "}}"),
+    );
+
+    if !self_params.is_empty() {
+        license.push_str(&format!("\n{{{{self|{}}}}}", self_params.join("|")));
+    }
+
+    // Pseudo-duplicate licenses such as GFDL and GFDL-self.
+    for (keep, drop) in &catalog.helper.license_dupes {
+        if !contains_ci(&license, &format!("{{{{{keep}")) {
+            continue;
+        }
+        license = license
+            .replace(&format!("{{{{{drop}}}}}"), "")
+            .trim()
+            .to_string();
+        license = license.replace("\n\n", "\n").trim().to_string();
+    }
+    license
+}
+
+fn join_permission(permission: BTreeMap<String, String>) -> String {
+    let mut permission = permission.into_values().collect::<Vec<_>>().join("; ");
+    if !permission.is_empty() {
+        permission.push('.');
+    }
+    permission
+}
+
+fn strip_description_headings(text: &str) -> String {
+    let mut description = text.trim().to_string();
+    loop {
+        let before = description.clone();
+        if description.starts_with('=') {
+            description = description
+                .split_once('\n')
+                .map_or(String::new(), |(_, rest)| rest.trim().to_string());
+            continue;
+        }
+        let mut lines: Vec<&str> = description.split('\n').collect();
+        match lines.pop() {
+            Some(last) if !last.starts_with('=') => lines.push(last),
+            _ => {}
+        }
+        description = lines.join("\n").trim().to_string();
+        if description == before {
+            break;
+        }
+    }
+    if description.starts_with('*') || description.starts_with('#') {
+        description.insert(0, '\n');
+    }
+    description
+}
+
+fn remove_source_categories(
+    description: &str,
+    catalog: &Catalog,
+    language: &str,
+    language2: &str,
+) -> String {
+    let mut description = description.to_string();
+    for key in [language, "en"] {
+        if let Some(category) = catalog.helper.category_names.get(key) {
+            description = remove_category_links(&description, language2, category);
+        }
+    }
+    description.trim().to_string()
+}
+
+fn original_category_links(
+    description: &str,
+    catalog: &Catalog,
+    language: &str,
+    language2: &str,
+) -> String {
+    let mut links = String::new();
+    for key in [language, "en"] {
+        if let Some(category) = catalog.helper.category_names.get(key) {
+            links.push_str(&category_links(description, language2, category));
+        }
+    }
+    links
+}
+
+struct InformationTemplate {
+    rest: String,
+    fields: BTreeMap<String, String>,
+}
+
+fn information_field<'a>(data: &'a BTreeMap<String, String>, key: &str) -> &'a str {
+    data.get(key).map_or("", String::as_str)
+}
+
+fn flush_information_field(
+    catalog: &Catalog,
+    data: &mut BTreeMap<String, String>,
+    key: &mut String,
+    value: &str,
+) {
+    map_information_key(catalog, key);
+    if !key.is_empty() && !value.is_empty() {
+        data.insert(key.clone(), value.to_string());
+    }
+}
+
+fn parse_information_template(
+    catalog: &Catalog,
+    language: &str,
+    info_name: &str,
+    description: &str,
+) -> Option<InformationTemplate> {
+    let info = format!("{{{{{info_name}");
+    let info_pattern = RegexBuilder::new(&regex::escape(&info))
+        .case_insensitive(true)
+        .build()
+        .ok()?;
+    let found = info_pattern.find(description)?;
+    let d2 = format!("{info}{}", &description[found.end()..]);
+    let d2 = d2.replace("|\n", "\n|").replace("\n\n", "\n");
+    let mut rest_lines: Vec<String> = Vec::new();
+    let mut mode_in = true;
+    let mut key = String::new();
+    let mut cat = String::new();
+    let mut data: BTreeMap<String, String> = [
+        "Beschreibung",
+        "Quelle",
+        "Urheber",
+        "Datum",
+        "Genehmigung",
+        "Andere Versionen",
+    ]
+    .into_iter()
+    .map(|k| (k.to_string(), String::new()))
+    .collect();
+    for line in d2.split('\n') {
+        if !mode_in {
+            rest_lines.push(line.to_string());
+            continue;
+        }
+        let line = line.trim();
+        if line == "}}" {
+            flush_information_field(catalog, &mut data, &mut key, &cat);
+            mode_in = false;
+            continue;
+        }
+        if !line.starts_with('|') {
+            cat.push('\n');
+            cat.push_str(line);
+            continue;
+        }
+        flush_information_field(catalog, &mut data, &mut key, &cat);
+        let (k, v) = line.split_once('=').unwrap_or((line, ""));
+        key = k.trim_start_matches('|').trim().to_string();
+        cat = v.trim().to_string();
+    }
+    if !cat.is_empty() {
+        data.insert(key.clone(), cat);
+    }
+    fix_localized_info_table(language, &mut data);
+    Some(InformationTemplate {
+        rest: rest_lines.join("\n"),
+        fields: data,
+    })
+}
+
+fn remove_bad_headings(catalog: &Catalog, description: &str) -> String {
+    let mut kept = Vec::new();
+    for line in description.split('\n') {
+        let heading = line.replace('=', "").trim().to_lowercase();
+        if catalog.helper.bad_headings.contains(&heading) {
+            continue;
+        }
+        kept.push(line);
+    }
+    kept.join("\n").trim().to_string()
+}
+
+fn remove_confirmed_move(description: &str) -> String {
+    if let Some(found) = RegexBuilder::new(&regex::escape("{{Nach Commons verschieben (bestätigt)"))
+        .case_insensitive(true)
+        .build()
+        .ok()
+        .and_then(|regex| regex.find(description))
+    {
+        let after = &description[found.end()..];
+        if let Some((_, rest)) = after.split_once("}}") {
+            return format!("{}{}", &description[..found.start()], rest)
+                .trim()
+                .to_string();
+        }
+    }
+    description.to_string()
+}
+
+fn finalise_output(mut out: String, language2: &str, otrs_orig: &str) -> String {
+    // Remove categories Commons does not want.
+    for category in ["Hidden categories", "Stub icons"] {
+        out = replace_ci(&out, &format!("[[Category:{category}]]"), "");
+        out = replace_ci(
+            &out,
+            &format!("[[Category:{}]]", category.replace(' ', "_")),
+            "",
+        );
+    }
+    out = replace_ci(&out, "{{PD}}", "");
+    out = out.replace("|Migration=relicense", "|migration=relicense");
+    out = replace_regex(
+        &out,
+        &format!(r"\[\[(:{}:[^|\]]+)\]\]", regex::escape(language2)),
+        "[[$1|]]",
+    );
+    out = replace_ci(&out, "[[:wikiversity:beta:", "[[:betawikiversity:");
+    if !otrs_orig.is_empty() {
+        out = out.replace("{{OTRS}}", "");
+    }
+    out = out.replace("Http://", "http://");
+    out = out.replace('\t', "");
+    out
 }
 
 fn short_timestamp(timestamp: &str) -> String {
