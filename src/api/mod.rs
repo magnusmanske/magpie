@@ -122,7 +122,7 @@ pub async fn handler(
     }
     if action == "authorize" {
         let Some(oauth) = state.oauth.as_ref() else {
-            return Ok(api_failure("OAuth is not configured"));
+            return Ok(api_response("OAuth is not configured"));
         };
         let (request_token, url) = oauth.initiate(&state.config.oauth_callback()).await?;
         let jar = SESSION.with_request_token(state.cookies(&headers), &request_token);
@@ -145,13 +145,13 @@ pub async fn handler(
     }
 
     let Some(oauth) = state.oauth.as_ref() else {
-        return Ok(api_failure("OAuth is not configured"));
+        return Ok(api_response("OAuth is not configured"));
     };
     let site = request.site.as_deref().unwrap_or("commons.wikimedia.org");
     let wiki = match wikimisc::wiki::Wiki::from_domain_prefix(site.trim().trim_end_matches(".org"))
     {
         Ok(wiki) => wiki,
-        Err(error) if request.botmode() => return Ok(api_failure(&error.to_string())),
+        Err(error) if request.botmode() => return Ok(api_response(&error.to_string())),
         Err(error) => return Err(error.into()),
     };
     let user = user::User {
@@ -214,9 +214,9 @@ pub async fn handler(
         return Ok(jsonp(Value::Object(out), request.callback).into_response());
     }
     if let Err(error) = result {
-        return Ok(api_failure(&error));
+        return Ok(api_response(&error));
     }
-    Ok(api_success())
+    Ok(api_response("OK"))
 }
 
 async fn login_callback(
@@ -226,7 +226,7 @@ async fn login_callback(
     token: &str,
 ) -> Response {
     let Some(oauth) = state.oauth.as_ref() else {
-        return api_failure("OAuth is not configured");
+        return api_response("OAuth is not configured");
     };
     let Some(request) = SESSION.request_token(&jar).filter(|t| t.key == token) else {
         return Redirect::to("/").into_response();
@@ -249,22 +249,10 @@ fn flag(value: Option<&str>) -> bool {
 }
 
 fn is_valid_tag(tag: &str) -> bool {
+    let mut bytes = tag.bytes();
     tag.len() <= 64
-        && tag
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric())
-        && tag
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-fn api_failure(message: &str) -> Response {
-    api_response(message)
-}
-
-fn api_success() -> Response {
-    api_response("OK")
+        && bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn api_response(message: &str) -> Response {
