@@ -190,7 +190,6 @@ used.
 | `assets/img/magpie.jpg` | header icon and favicon |
 | `assets/js/api.js` | all backend calls |
 | `assets/js/i18n.js` | Tooltranslate language loading and `t()` |
-| `assets/js/upload.js` | sequential upload queue |
 | `assets/js/util.js` | file-name/description helpers |
 | `assets/js/commons.js` | Commons filename checks and TitleBlacklist mirror |
 | `assets/js/flickr.js` | Flickr API, listings, license mapping, flinfo templates |
