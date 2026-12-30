@@ -251,11 +251,7 @@ def main() -> None:
     source_info = fetch_json(f"{SOURCE_TOOL}/toolinfo.json")
     source_languages = {str(lang) for lang in source_info.get("languages", [])}
     info = fetch_json(f"{TOOL}/toolinfo.json")
-    languages = {str(lang) for lang in info.get("languages", [])}
-    if not languages:
-        languages = set(source_languages)
-    else:
-        languages |= source_languages
+    languages = {str(lang) for lang in info.get("languages", [])} | source_languages
     languages.add("en")
 
     english = load_tool(TOOL, "en") or load_tool(SOURCE_TOOL, "en")
@@ -271,6 +267,10 @@ def main() -> None:
         f"SET @magpie_tool := (SELECT id FROM tool WHERE name = '{TOOL}' ORDER BY id LIMIT 1);",
     ]
 
+    by_value: dict[str, list[str]] = {}
+    for key, value in english.items():
+        by_value.setdefault(value, []).append(key)
+
     for language in sorted(languages):
         base = load_tool(TOOL, language)
         if not base and language in source_languages:
@@ -278,9 +278,6 @@ def main() -> None:
         if language == "en":
             translated = dict(merged_en)
         else:
-            by_value: dict[str, list[str]] = {}
-            for key, value in english.items():
-                by_value.setdefault(value, []).append(key)
             translated = {}
             for key, value in merged_en.items():
                 if key in base:
