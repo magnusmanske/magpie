@@ -16,12 +16,7 @@ static PUBLIC: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/assets");
 
 /// The single-page application's shell.
 pub async fn index() -> Response {
-    match PUBLIC.get_file("index.html") {
-        Some(file) => page(file.contents()),
-        None => {
-            AppError::Internal("the front-end is missing from the binary".into()).into_response()
-        }
-    }
+    render_index(None)
 }
 
 /// `url2commons` accepts `urls`/`desc`/`simulate`/`run` as a form POST, so a
@@ -68,12 +63,18 @@ pub async fn url2commons_form(Params(form): Params<Url2CommonsForm>) -> Response
 }
 
 fn index_with_bootstrap(value: &Value) -> Response {
+    render_index(Some(value))
+}
+
+fn render_index(bootstrap: Option<&Value>) -> Response {
     let Some(file) = PUBLIC.get_file("index.html") else {
         return AppError::Internal("the front-end is missing from the binary".into())
             .into_response();
     };
     let mut html = String::from_utf8_lossy(file.contents()).into_owned();
-    if let Some(index) = html.find("</head>") {
+    if let Some(value) = bootstrap
+        && let Some(index) = html.find("</head>")
+    {
         html.insert_str(index, &bootstrap_script(value));
     }
     page(html.into_bytes())

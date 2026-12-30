@@ -263,51 +263,61 @@ pub async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
             return json(json!({"status": "The Commons database is unavailable"}));
         }
     };
-    for chunk in names.chunks(NAME_BATCH) {
-        let sql = format!(
-            "SELECT DISTINCT page_title FROM page \
-             WHERE page_namespace=6 AND page_title IN ({})",
-            placeholders_for(chunk.len())
-        );
-        let params = positional(chunk.iter().cloned());
-        if let Ok(rows) = conn
-            .exec::<wikimisc::mysql_async::Row, _, _>(sql, params)
-            .await
-        {
-            for row in rows {
-                if let Some(title) = row.get::<String, _>("page_title") {
-                    status.insert(title, 1);
-                }
-            }
-        } else {
-            tracing::warn!("checking existing file names failed");
-        }
-    }
+    mark_existing(
+        &mut conn,
+        "SELECT DISTINCT page_title FROM page \
+         WHERE page_namespace=6 AND page_title IN ({})",
+        "page_title",
+        1,
+        &names,
+        &mut status,
+    )
+    .await;
     let deleted: Vec<String> = status
         .iter()
         .filter(|(_, s)| **s == 0)
         .map(|(name, _)| name.clone())
         .collect();
-    for chunk in deleted.chunks(NAME_BATCH) {
-        let sql = format!(
-            "SELECT DISTINCT log_title FROM logging \
-             WHERE log_type='delete' AND log_action='delete' AND log_namespace=6 \
-             AND log_title IN ({})",
-            placeholders_for(chunk.len())
-        );
+    mark_existing(
+        &mut conn,
+        "SELECT DISTINCT log_title FROM logging \
+         WHERE log_type='delete' AND log_action='delete' AND log_namespace=6 \
+         AND log_title IN ({})",
+        "log_title",
+        2,
+        &deleted,
+        &mut status,
+    )
+    .await;
+    json(json!({"status": "OK", "data": {"files": status}}))
+}
+
+/// Marks every `names` entry that appears in the query's `column` with `mark`.
+async fn mark_existing(
+    conn: &mut wikimisc::mysql_async::Conn,
+    sql: &str,
+    column: &str,
+    mark: u8,
+    names: &[String],
+    status: &mut BTreeMap<String, u8>,
+) {
+    for chunk in names.chunks(NAME_BATCH) {
+        let sql = sql.replace("{}", &placeholders_for(chunk.len()));
         let params = positional(chunk.iter().cloned());
-        if let Ok(rows) = conn
+        match conn
             .exec::<wikimisc::mysql_async::Row, _, _>(sql, params)
             .await
         {
-            for row in rows {
-                if let Some(title) = row.get::<String, _>("log_title") {
-                    status.insert(title, 2);
+            Ok(rows) => {
+                for row in rows {
+                    if let Some(title) = row.get::<String, _>(column) {
+                        status.insert(title, mark);
+                    }
                 }
             }
+            Err(e) => tracing::warn!("checking existing file names failed: {e:#}"),
         }
     }
-    json(json!({"status": "OK", "data": {"files": status}}))
 }
 
 /// Without replicas, ask the Commons API instead. The deletion check is one

@@ -78,9 +78,7 @@ pub struct Request {
 
 impl Request {
     fn botmode(&self) -> bool {
-        self.botmode
-            .as_deref()
-            .is_some_and(|value| !value.is_empty() && value != "0")
+        flag(self.botmode.as_deref())
     }
 
     fn blocking_warnings(&self) -> Vec<String> {
@@ -88,9 +86,7 @@ impl Request {
     }
 
     fn ignore_warnings(&self) -> bool {
-        self.ignorewarnings
-            .as_deref()
-            .is_some_and(|value| !value.is_empty() && value != "0")
+        flag(self.ignorewarnings.as_deref())
     }
 
     /// Valid change tags from `tags`, de-duplicated.
@@ -98,21 +94,10 @@ impl Request {
         let mut tags: Vec<String> = Vec::new();
         for tag in self.tags.split(['|', ',']) {
             let tag = tag.trim();
-            if tag.is_empty()
-                || tag.len() > 64
-                || !tag
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphanumeric())
-                || !tag
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            {
+            if !is_valid_tag(tag) || tags.iter().any(|existing| existing == tag) {
                 continue;
             }
-            if !tags.iter().any(|existing| existing.as_str() == tag) {
-                tags.push(tag.to_string());
-            }
+            tags.push(tag.to_string());
         }
         tags
     }
@@ -259,12 +244,31 @@ async fn login_callback(
     }
 }
 
+fn flag(value: Option<&str>) -> bool {
+    value.is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+fn is_valid_tag(tag: &str) -> bool {
+    tag.len() <= 64
+        && tag
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 fn api_failure(message: &str) -> Response {
-    jsonp(json!({"error": message, "data": []}), None).into_response()
+    api_response(message)
 }
 
 fn api_success() -> Response {
-    jsonp(json!({"error": "OK", "data": []}), None).into_response()
+    api_response("OK")
+}
+
+fn api_response(message: &str) -> Response {
+    jsonp(json!({"error": message, "data": []}), None).into_response()
 }
 
 /// From `blockwarnings`: absent, empty, `0` or `false` blocks nothing; `1` or

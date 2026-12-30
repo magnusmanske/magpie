@@ -4,7 +4,7 @@
 //! the PHP behaviour, including its quirks, so existing transfers keep their
 //! familiar output; deliberate deviations are noted inline.
 
-use super::data::{Catalog, upper_first};
+use super::data::{Catalog, lower_first, upper_first};
 use super::source::SourceInfo;
 use regex::{NoExpand, Regex, RegexBuilder};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -70,11 +70,11 @@ pub async fn build(
     let mut first_date = String::new();
     let mut last_date = String::new();
     for revision in &source.history {
-        let user = revision.user.clone();
-        if !users.contains(&user) {
-            users.push(user.clone());
+        if !users.contains(&revision.user) {
+            users.push(revision.user.clone());
         }
-        original_uploader = user.clone();
+        original_uploader = revision.user.clone();
+        let user = &revision.user;
         let user_link = format!("[[:{language2}:User:{user}|{user}]]");
         let date = short_timestamp(&revision.timestamp);
         last_date = date.clone();
@@ -365,22 +365,17 @@ pub async fn build(
             "{{GFDL-self}}",
             &format!("{{{{GFDL-user-w|sr|Wikipedia|{original_uploader}}}}}"),
         );
-        license = replace_regex(
-            &license,
-            r"\{\{PD-self(\|date=[\w\s]+)?\}\}",
-            &format!("{{{{PD-user-w|{language}|{project}|{original_uploader}}}}}"),
-        );
     } else {
         license = license.replace(
             "{{GFDL-self}}",
             &format!("{{{{GFDL-user-{language}|{original_uploader}}}}}"),
         );
-        license = replace_regex(
-            &license,
-            r"\{\{PD-self(\|date=[\w\s]+)?\}\}",
-            &format!("{{{{PD-user-w|{language}|{project}|{original_uploader}}}}}"),
-        );
     }
+    license = replace_regex(
+        &license,
+        r"\{\{PD-self(\|date=[\w\s]+)?\}\}",
+        &format!("{{{{PD-user-w|{language}|{project}|{original_uploader}}}}}"),
+    );
     for needle in [
         "{{GFDL-with-disclaimers}}",
         "{{GFDL-en}}",
@@ -757,14 +752,10 @@ fn fix_localized_info_table(language: &str, data: &mut BTreeMap<String, String>)
         if data.get(to).is_some_and(|value| !value.is_empty()) {
             continue;
         }
-        let mut lower = from.chars();
-        let lower_first: String = lower.next().map_or_else(String::new, |first| {
-            first.to_lowercase().chain(lower).collect()
-        });
         if let Some(value) = data.get(&upper_first(from)).cloned() {
             data.insert(to.to_string(), value);
         }
-        if let Some(value) = data.get(&lower_first).cloned() {
+        if let Some(value) = data.get(&lower_first(from)).cloned() {
             data.insert(to.to_string(), value);
         }
     }

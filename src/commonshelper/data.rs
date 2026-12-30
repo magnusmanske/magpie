@@ -62,18 +62,13 @@ impl Catalog {
     /// from the PHP tool: try the lower-case first letter, then the upper-case
     /// one, and otherwise return the name with an upper-case first letter.
     pub fn commons_template(&self, language: &str, template: &str) -> String {
-        let mut chars = template.chars();
-        let lower = chars.next().map_or_else(String::new, |first| {
-            first.to_lowercase().chain(chars).collect()
-        });
-        if let Some(name) = self.transwiki.0.get(language).and_then(|t| t.get(&lower)) {
+        let map = self.transwiki.0.get(language);
+        let lower = lower_first(template);
+        if let Some(name) = map.and_then(|t| t.get(&lower)) {
             return name.clone();
         }
         let upper = upper_first(&lower);
-        if let Some(name) = self.transwiki.0.get(language).and_then(|t| t.get(&upper)) {
-            return name.clone();
-        }
-        upper
+        map.and_then(|t| t.get(&upper)).cloned().unwrap_or(upper)
     }
 }
 
@@ -81,11 +76,19 @@ fn parse<T: for<'de> Deserialize<'de>>(json: &str, name: &str) -> Result<T> {
     serde_json::from_str(json).with_context(|| format!("invalid data file {name}"))
 }
 
-/// `s` with its first character in upper case.
+/// `text` with its first character in upper case.
 pub fn upper_first(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// `text` with its first character in lower case.
+pub fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_lowercase().chain(chars).collect()
     })
 }
 

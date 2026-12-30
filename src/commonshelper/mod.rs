@@ -45,19 +45,16 @@ struct Request {
 
 async fn handler(State(state): State<Arc<AppState>>, Params(request): Params<Request>) -> Response {
     let image = request.image.trim().to_string();
-    let language = if request.language.trim().is_empty() {
-        request.lang.trim().to_lowercase()
+    let language = [&request.language, &request.lang]
+        .into_iter()
+        .map(|value| value.trim().to_lowercase())
+        .find(|value| !value.is_empty())
+        .unwrap_or_else(|| "en".to_string());
+    let project = request.project.trim();
+    let project = if project.is_empty() {
+        "wikipedia".to_string()
     } else {
-        request.language.trim().to_lowercase()
-    };
-    let language = if language.is_empty() {
-        "en".to_string()
-    } else {
-        language
-    };
-    let project = match request.project.trim() {
-        "" => "wikipedia".to_string(),
-        project => project.to_lowercase(),
+        project.to_lowercase()
     };
     if image.is_empty() {
         return bad_request("No image name given");

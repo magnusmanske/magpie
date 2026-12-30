@@ -91,7 +91,9 @@ impl User<'_> {
             params.push(("basetimestamp", basetimestamp));
         }
         let answer = self.api(&params).await?;
-        api_error(&answer).map_or(Ok(()), Err)?;
+        if let Some(error) = api_error(&answer) {
+            return Err(error);
+        }
         tokio::time::sleep(EDIT_DELAY).await;
         Ok(())
     }
@@ -128,7 +130,9 @@ impl User<'_> {
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
         let answer = self.api(&fields).await?;
-        api_error(&answer).map_or(Ok(()), Err)?;
+        if let Some(error) = api_error(&answer) {
+            return Err(error);
+        }
         tokio::time::sleep(EDIT_DELAY).await;
         Ok(())
     }
