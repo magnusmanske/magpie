@@ -116,34 +116,20 @@ Magpie.Views.url2commons = {
 		if (params.oauth_error) {
 			this.message = this.t('magpie_login_failed');
 		}
-		if (bootstrap) {
-			if (bootstrap.interface_language) {
-				await Magpie.i18n.setLanguage(bootstrap.interface_language);
-			}
-			if (bootstrap.urls !== undefined) this.urls = bootstrap.urls;
-			if (bootstrap.desc !== undefined) this.description = bootstrap.desc;
-			if (bootstrap.run) {
-				if (!this.auth.ok) {
-					this.message = this.t('magpie_login_required');
-					await this.simulate(true);
-				} else {
-					await this.simulate(false);
-				}
-			} else if (bootstrap.simulate) {
-				await this.simulate(true);
-			}
-			return;
+		const source = bootstrap || params;
+		if (bootstrap && bootstrap.interface_language) {
+			await Magpie.i18n.setLanguage(bootstrap.interface_language);
 		}
-		if (params.urls !== undefined) this.urls = params.urls;
-		if (params.desc !== undefined) this.description = params.desc;
-		if (params.run !== undefined) {
-			if (!this.auth.ok) {
-				this.message = this.t('magpie_login_required');
-				await this.simulate(true);
-			} else {
-				await this.simulate(false);
-			}
-		} else if (params.simulate !== undefined) {
+		if (source.urls !== undefined) this.urls = source.urls;
+		if (source.desc !== undefined) this.description = source.desc;
+		const hasRun = bootstrap ? !!bootstrap.run : params.run !== undefined;
+		const hasSimulate = bootstrap ? !!bootstrap.simulate : params.simulate !== undefined;
+		if (hasRun && !this.auth.ok) {
+			this.message = this.t('magpie_login_required');
+			await this.simulate(true);
+		} else if (hasRun) {
+			await this.simulate(false);
+		} else if (hasSimulate) {
 			await this.simulate(true);
 		}
 	},
@@ -310,9 +296,8 @@ Magpie.Views.url2commons = {
 						item.message = Magpie.uploadFailure(result);
 						this.badCount++;
 					} else {
-						const uploaded = result.res && result.res.upload && result.res.upload.filename;
 						item.status = 'done';
-						item.page = Magpie.commonsPage(uploaded || item.newname);
+						item.page = Magpie.commonsPage(Magpie.uploadedName(result, item.newname));
 						item.message = this.t('magpie_upload_success');
 					}
 				} catch (error) {
@@ -326,11 +311,7 @@ Magpie.Views.url2commons = {
 		},
 		async previewDescription() {
 			this.previewHtml = '';
-			let first = null;
-			for (const item of this.rows()) {
-				first = item;
-				break;
-			}
+			const first = this.rows()[0] || null;
 			this.previewMessage = first
 				? this.t('magpie_preview_first_url')
 				: this.t('magpie_preview_no_url');

@@ -73,14 +73,8 @@ Vue.component('magpie-shell', {
 		changeLanguage(event) {
 			Magpie.i18n.setLanguage(event.target.value);
 		},
-		/* OAuth returns to `/`; keep the tool page and its query for then. */
 		rememberRouteForLogin() {
-			try {
-				window.sessionStorage.setItem('magpie_return_to',
-					window.location.pathname + window.location.search + window.location.hash);
-			} catch (error) {
-				/* storage unavailable */
-			}
+			Magpie.rememberRouteForLogin();
 		}
 	}
 });

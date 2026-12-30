@@ -13,6 +13,7 @@ Magpie.commons = (function () {
 	const API_USER_AGENT = 'magpie/1.0 (https://magpie.toolforge.org/)';
 	const COMMONS_API = 'https://commons.wikimedia.org/w/api.php';
 
+	const BLOCKED_FILENAME_STATUSES = new Set(['exists', 'simple', 'blacklisted']);
 	const SIMPLE_FILENAME_RE = /^[0-9() ]*(\.[a-z]+)?$/i;
 	const FORBIDDEN_TITLE_CHARACTER_RE = /[\u00ad\u00a0\u1680\u180e\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\u202a-\u202e\ufeff\ue000-\uf8ff\ufff0-\uffff\u{40000}-\u{10ffff}\p{Cc}]/u;
 
@@ -114,6 +115,7 @@ Magpie.commons = (function () {
 	const api = {
 		cache,
 		titleBlacklistCache,
+		apiUserAgent: API_USER_AGENT,
 
 		ucFirst(text) {
 			text = String(text || '');
@@ -131,6 +133,16 @@ Magpie.commons = (function () {
 		/* The key the server uses for a filename. */
 		fileKey(title) {
 			return api.ucFirst(api.normalizeTitle(title).replace(/ /g, '_'));
+		},
+
+		isBlockedFilename(status) {
+			return BLOCKED_FILENAME_STATUSES.has(status);
+		},
+
+		isEligible(file) {
+			return file.existing_filename_on_commons === ''
+				&& !api.isBlockedFilename(file.filename_status)
+				&& file.f2c_status === 'READY';
 		},
 
 		splitPhotoIds(value) {
@@ -304,31 +316,16 @@ Magpie.commons = (function () {
 			return job;
 		},
 
-		/* The translated message, with the English key value as the fallback. */
-		msg(key, fallback, params) {
-			return Magpie.t(key, params);
-		},
-
 		skippedFileMessages({ nonFree = 0, video = 0, noUrl = 0, loaded = 0 } = {}) {
 			const messages = [];
 			if (nonFree > 0) {
-				messages.push(loaded === 0
-					? api.msg('f2c_non_free_only',
-						'None of the $1 Flickr files found can be transferred: their licences are not accepted on Wikimedia Commons.',
-						[nonFree])
-					: api.msg('f2c_non_free_skipped',
-						'$1 Flickr files were skipped because their licences are not accepted on Wikimedia Commons.',
-						[nonFree]));
+				messages.push(Magpie.t(loaded === 0 ? 'f2c_non_free_only' : 'f2c_non_free_skipped', [nonFree]));
 			}
 			if (video > 0) {
-				messages.push(api.msg('f2c_video_skipped',
-					'$1 Flickr files were skipped because they are videos; video upload is not supported yet.',
-					[video]));
+				messages.push(Magpie.t('f2c_video_skipped', [video]));
 			}
 			if (noUrl > 0) {
-				messages.push(api.msg('f2c_no_usable_size_skipped',
-					'$1 Flickr files were skipped because Flickr offers no downloadable image size for them.',
-					[noUrl]));
+				messages.push(Magpie.t('f2c_no_usable_size_skipped', [noUrl]));
 			}
 			return messages;
 		},
@@ -344,6 +341,27 @@ Magpie.commons = (function () {
 						return clean ? `[${href} ${clean}]` : `[${href}]`;
 					})
 				.replace(/\|/g, '{{!}}');
+		},
+
+		/* Merge suggested and speaker categories into a file's category field. */
+		mergeSuggestedCategories(file, suggestions) {
+			const description = Magpie.flickr.text(file.description && file.description._content)
+				+ '\n' + (file.new_description || '');
+			const candidates = suggestions.concat(api.extractSpeakerCategories(description));
+			const categories = String(file.user_categories || '').split('\n')
+				.map((value) => value.trim()).filter(Boolean);
+			const seen = new Set(categories.map((value) => value.toLocaleLowerCase()));
+			let added = 0;
+			for (const category of candidates) {
+				const key = category.toLocaleLowerCase();
+				if (seen.has(key)) continue;
+				categories.push(category);
+				seen.add(key);
+				added++;
+			}
+			file.user_categories = categories.join('\n');
+			file.auto_categories = false;
+			return added;
 		},
 
 		/* Names after "Speakers:" in re:publica-style descriptions. */

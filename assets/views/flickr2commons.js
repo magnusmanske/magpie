@@ -23,6 +23,10 @@ Magpie.Views.flickr2commons = (function () {
 		return file.owner || file.path_alias || '';
 	}
 
+	function isAvailable(file) {
+		return file.existing_filename_on_commons === '' && file.f2c_status === 'READY';
+	}
+
 	function blankFileFields() {
 		return {
 			page: '',
@@ -37,10 +41,6 @@ Magpie.Views.flickr2commons = (function () {
 			error_message: '',
 			error_link: ''
 		};
-	}
-
-	function message(key, fallback, params) {
-		return Magpie.t(key, params);
 	}
 
 	return {
@@ -381,17 +381,11 @@ Magpie.Views.flickr2commons = (function () {
 				return String(this.last_message || '').replace(/Wikimedia Commons/g, 'Wikimedia\u00a0Commons');
 			},
 			currently_selected() {
-				return this.files.filter((file) =>
-					file.is_checked
-					&& file.existing_filename_on_commons === ''
-					&& file.filename_status !== 'exists'
-					&& file.filename_status !== 'simple'
-					&& file.filename_status !== 'blacklisted'
-					&& file.f2c_status === 'READY').length;
+				return this.files.filter((file) => file.is_checked && Magpie.commons.isEligible(file)).length;
 			},
 			filename_exists_on_commons() {
 				return this.files.filter((file) =>
-					['exists', 'simple', 'blacklisted'].includes(file.filename_status)).length;
+					Magpie.commons.isBlockedFilename(file.filename_status)).length;
 			},
 			filename_previously_deleted_on_commons() {
 				return this.files.filter((file) => file.filename_status === 'deleted').length;
@@ -560,13 +554,21 @@ Magpie.Views.flickr2commons = (function () {
 				this.last_message = '';
 				this.last_error = text;
 			},
+			inputError(text) {
+				this.running = false;
+				this.last_message = '';
+				this.input_error = text;
+				this.form_is_visible = true;
+			},
+			async runRoute(route) {
+				if (!route) return;
+				if (route.type === 'user') await this.doRunUser(route.value);
+				else if (route.type === 'photoset') await this.doRunPhotoset(route.value);
+				else if (route.type === 'group') await this.doRunGroup(route.value);
+				else if (route.type === 'photo') await this.doRunPhotos(Magpie.commons.splitPhotoIds(route.value));
+			},
 			rememberRouteForLogin() {
-				try {
-					window.sessionStorage.setItem('magpie_return_to',
-						window.location.pathname + window.location.search + window.location.hash);
-				} catch (error) {
-					/* storage unavailable */
-				}
+				Magpie.rememberRouteForLogin();
 			},
 			resetSearch() {
 				if (this.transfers_running > 0
@@ -649,8 +651,7 @@ Magpie.Views.flickr2commons = (function () {
 				});
 			},
 			eligibleFiles() {
-				return this.files.filter((file) =>
-					file.existing_filename_on_commons === '' && file.f2c_status === 'READY');
+				return this.files.filter(isAvailable);
 			},
 			getFilesInTagSelection() {
 				const ids = this.tags[this.selected_tag] || [];
@@ -661,12 +662,10 @@ Magpie.Views.flickr2commons = (function () {
 					return this.eligibleFiles().filter((file) => ISSUE_STATUSES.has(file.filename_status));
 				}
 				if (this.which_files === 'with') {
-					return this.files.filter((file, index) =>
-						inTag.has(index) && file.existing_filename_on_commons === '' && file.f2c_status === 'READY');
+					return this.files.filter((file, index) => inTag.has(index) && isAvailable(file));
 				}
 				if (this.which_files === 'without') {
-					return this.files.filter((file, index) =>
-						!inTag.has(index) && file.existing_filename_on_commons === '' && file.f2c_status === 'READY');
+					return this.files.filter((file, index) => !inTag.has(index) && isAvailable(file));
 				}
 				return [];
 			},
@@ -694,22 +693,7 @@ Magpie.Views.flickr2commons = (function () {
 							failed++;
 						}
 						if (generation !== this.load_generation) return;
-						const description = Magpie.flickr.text(file.description && file.description._content)
-							+ '\n' + (file.new_description || '');
-						const candidates = suggestions.concat(Magpie.commons.extractSpeakerCategories(description));
-						const categories = String(file.user_categories || '').split('\n')
-							.map((value) => value.trim()).filter(Boolean);
-						const seen = new Set(categories.map((value) => value.toLocaleLowerCase()));
-						let added = 0;
-						for (const category of candidates) {
-							const key = category.toLocaleLowerCase();
-							if (seen.has(key)) continue;
-							categories.push(category);
-							seen.add(key);
-							added++;
-						}
-						file.user_categories = categories.join('\n');
-						file.auto_categories = false;
+						const added = Magpie.commons.mergeSuggestedCategories(file, suggestions);
 						if (added > 0) updated++;
 						else unchanged++;
 					}));
@@ -858,7 +842,7 @@ Magpie.Views.flickr2commons = (function () {
 				} catch (error) {
 					/* No replicas: search Commons directly. */
 					const needCheck = this.files.filter((file) =>
-						!['exists', 'simple', 'blacklisted'].includes(file.filename_status));
+						!Magpie.commons.isBlockedFilename(file.filename_status));
 					const CONCURRENCY = 4;
 					const timeoutMs = 5000;
 					for (let offset = 0; offset < needCheck.length; offset += CONCURRENCY) {
@@ -885,7 +869,7 @@ Magpie.Views.flickr2commons = (function () {
 								const timer = setTimeout(() => controller.abort(), timeoutMs);
 								try {
 									const response = await fetch(url, {
-										headers: { 'Api-User-Agent': 'magpie/1.0 (https://magpie.toolforge.org/)' },
+										headers: { 'Api-User-Agent': Magpie.commons.apiUserAgent },
 										signal: controller.signal
 									});
 									clearTimeout(timer);
@@ -1036,10 +1020,7 @@ Magpie.Views.flickr2commons = (function () {
 					for (const photo of photos) this.addFileToList(this.completeFileProperties(photo));
 					this.finishFileLoad();
 				} catch (error) {
-					this.running = false;
-					this.last_message = '';
-					this.form_is_visible = true;
-					this.input_error = error.message || String(error);
+					this.inputError(error.message || String(error));
 				}
 			},
 			async doRunPhotos(photoIds) {
@@ -1072,10 +1053,7 @@ Magpie.Views.flickr2commons = (function () {
 				}));
 				if (generation !== this.load_generation) return;
 				if (this.files.length === 0 && failed > 0) {
-					this.running = false;
-					this.last_message = '';
-					this.form_is_visible = true;
-					this.input_error = this.t('magpie_flickr_photo_load_failed');
+					this.inputError(this.t('magpie_flickr_photo_load_failed'));
 					return;
 				}
 				this.finishFileLoad();
@@ -1088,10 +1066,7 @@ Magpie.Views.flickr2commons = (function () {
 				if (userId === user) {
 					const info = await Magpie.flickr.userInfo(this.apiKey, userId);
 					if (!info) {
-						this.running = false;
-						this.last_message = '';
-						this.input_error = message('f2c_no_such_user', 'No such user: $1', [user]);
-						this.form_is_visible = true;
+						this.inputError(this.t('f2c_no_such_user', [user]));
 						return;
 					}
 				}
@@ -1099,10 +1074,7 @@ Magpie.Views.flickr2commons = (function () {
 				await this.hydrateLoadedContext('user', userId);
 				if (generation !== this.load_generation) return;
 				if (!this.loaded_context || !this.loaded_context.title) {
-					this.running = false;
-					this.last_message = '';
-					this.input_error = message('f2c_no_such_user', 'No such user: $1', [user]);
-					this.form_is_visible = true;
+					this.inputError(this.t('f2c_no_such_user', [user]));
 					return;
 				}
 				this.syncRoute('user', userId);
@@ -1118,10 +1090,7 @@ Magpie.Views.flickr2commons = (function () {
 				await this.hydrateLoadedContext('photoset', photosetId);
 				if (generation !== this.load_generation) return;
 				if (!this.loaded_context || !this.loaded_context.title) {
-					this.running = false;
-					this.last_message = '';
-					this.input_error = message('f2c_no_such_photoset', 'No such photoset: $1', [photosetId]);
-					this.form_is_visible = true;
+					this.inputError(this.t('f2c_no_such_photoset', [photosetId]));
 					return;
 				}
 				this.syncRoute('photoset', photosetId);
@@ -1137,20 +1106,14 @@ Magpie.Views.flickr2commons = (function () {
 				const realGroupId = await Magpie.flickr.resolveGroupName(this.apiKey, groupId);
 				if (generation !== this.load_generation) return;
 				if (!realGroupId) {
-					this.running = false;
-					this.last_message = '';
-					this.input_error = message('f2c_no_such_group', 'No such group: $1', [groupId]);
-					this.form_is_visible = true;
+					this.inputError(this.t('f2c_no_such_group', [groupId]));
 					return;
 				}
 				this.loaded_context = { type: 'group', id: realGroupId, label: groupId, href: '' };
 				await this.hydrateLoadedContext('group', realGroupId);
 				if (generation !== this.load_generation) return;
 				if (!this.loaded_context || !this.loaded_context.title) {
-					this.running = false;
-					this.last_message = '';
-					this.input_error = message('f2c_no_such_group', 'No such group: $1', [groupId]);
-					this.form_is_visible = true;
+					this.inputError(this.t('f2c_no_such_group', [groupId]));
 					return;
 				}
 				this.syncRoute('group', realGroupId);
@@ -1237,25 +1200,16 @@ Magpie.Views.flickr2commons = (function () {
 				const pending = this.pending_route;
 				this.pending_route = null;
 				if (pending) {
-					if (pending.type === 'user') await this.doRunUser(pending.value);
-					else if (pending.type === 'photoset') await this.doRunPhotoset(pending.value);
-					else if (pending.type === 'group') await this.doRunGroup(pending.value);
-					else if (pending.type === 'photo') await this.doRunPhotos(Magpie.commons.splitPhotoIds(pending.value));
+					await this.runRoute(pending);
 					return;
 				}
 
 				const result = this.smartDetect(trimmed);
 				if (!result) {
-					this.running = false;
-					this.last_message = '';
-					this.form_is_visible = true;
-					this.input_error = this.t('nothing2work_with');
+					this.inputError(this.t('nothing2work_with'));
 					return;
 				}
-				if (result.type === 'user') await this.doRunUser(result.value);
-				else if (result.type === 'photoset') await this.doRunPhotoset(result.value);
-				else if (result.type === 'group') await this.doRunGroup(result.value);
-				else if (result.type === 'photo') await this.doRunPhotos(Magpie.commons.splitPhotoIds(result.value));
+				await this.runRoute(result);
 			},
 			stopTransfers() {
 				this.stop_transfers = true;
@@ -1277,13 +1231,7 @@ Magpie.Views.flickr2commons = (function () {
 				this.transferAll();
 			},
 			nextTransferable() {
-				return this.files.find((file) =>
-					file.is_checked
-					&& file.f2c_status === 'READY'
-					&& file.existing_filename_on_commons === ''
-					&& file.filename_status !== 'exists'
-					&& file.filename_status !== 'simple'
-					&& file.filename_status !== 'blacklisted');
+				return this.files.find((file) => file.is_checked && Magpie.commons.isEligible(file));
 			},
 			transferAll() {
 				if (this.transfers_running >= MAX_CONCURRENT_TRANSFERS) return;
@@ -1366,10 +1314,9 @@ Magpie.Views.flickr2commons = (function () {
 						blockwarnings: '1'
 					});
 					if (!answer.error || answer.error === 'OK') {
-						const uploaded = answer.res && answer.res.upload && answer.res.upload.filename;
 						file.is_checked = true;
 						file.f2c_status = 'DONE';
-						file.existing_filename_on_commons = uploaded || filename;
+						file.existing_filename_on_commons = Magpie.uploadedName(answer, filename);
 					} else {
 						file.f2c_status = 'ERROR';
 						file.error_message = String(answer.error);

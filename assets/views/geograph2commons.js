@@ -198,8 +198,7 @@ Magpie.Views.geograph2commons = {
 				const result = await Magpie.api.uploadFromUrl(this.row);
 				if (result.error && result.error !== 'OK') throw new Error(Magpie.uploadFailure(result));
 				this.row.status = 'done';
-				const uploaded = result.res && result.res.upload && result.res.upload.filename;
-				this.row.page = Magpie.commonsPage(uploaded || this.row.newfile);
+				this.row.page = Magpie.commonsPage(Magpie.uploadedName(result, this.row.newfile));
 				this.row.message = this.t('magpie_uploaded');
 			} catch (error) {
 				this.row.status = 'error';

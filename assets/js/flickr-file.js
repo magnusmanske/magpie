@@ -39,16 +39,10 @@ Magpie.Components.flickrFile = {
 				.sort((a, b) => a.localeCompare(b));
 		},
 		is_eligible() {
-			return this.file.existing_filename_on_commons === ''
-				&& this.file.filename_status !== 'exists'
-				&& this.file.filename_status !== 'simple'
-				&& this.file.filename_status !== 'blacklisted'
-				&& this.file.f2c_status === 'READY';
+			return Magpie.commons.isEligible(this.file);
 		},
 		filename_blocks_selection() {
-			return this.file.filename_status === 'exists'
-				|| this.file.filename_status === 'simple'
-				|| this.file.filename_status === 'blacklisted';
+			return Magpie.commons.isBlockedFilename(this.file.filename_status);
 		},
 		is_locked() {
 			return this.file.f2c_status === 'TRANSFER' || this.file.f2c_status === 'DONE';
@@ -132,22 +126,7 @@ Magpie.Components.flickrFile = {
 				} catch (error) {
 					suggestionsFailed = true;
 				}
-				const description = Magpie.flickr.text(this.file.description && this.file.description._content)
-					+ '\n' + (this.file.new_description || '');
-				const candidates = suggestions.concat(Magpie.commons.extractSpeakerCategories(description));
-				const categories = String(this.file.user_categories || '').split('\n')
-					.map((value) => value.trim()).filter(Boolean);
-				const seen = new Set(categories.map((value) => value.toLocaleLowerCase()));
-				let added = 0;
-				for (const category of candidates) {
-					const key = category.toLocaleLowerCase();
-					if (seen.has(key)) continue;
-					categories.push(category);
-					seen.add(key);
-					added++;
-				}
-				this.file.user_categories = categories.join('\n');
-				this.file.auto_categories = false;
+				const added = Magpie.commons.mergeSuggestedCategories(this.file, suggestions);
 				this.category_message = added
 					? Magpie.t(added === 1 ? 'magpie_suggestion_added' : 'magpie_suggestions_added', [added])
 					: (suggestionsFailed ? Magpie.t('magpie_could_not_load_suggestions') : Magpie.t('magpie_no_new_suggestions'));

@@ -135,8 +135,6 @@ Magpie.Views.commonshelper = {
 			ignorewarnings: false,
 			directUpload: true,
 			autoDirect: false,
-			// Accepted for compatibility with the PHP tool; the interface is English.
-			interfaceLanguage: 'en',
 			loading: false,
 			uploading: false,
 			message: '',
@@ -147,7 +145,6 @@ Magpie.Views.commonshelper = {
 			sourceUrl: '',
 			page: '',
 			nameCollision: false,
-			renamedFrom: '',
 			nowCommonsBusy: false,
 			nowCommonsMessage: '',
 			nowCommonsError: false,
@@ -229,7 +226,6 @@ Magpie.Views.commonshelper = {
 					|| Magpie.flag(params.get('reallydirectupload'));
 				this.directUpload = this.autoDirect;
 			}
-			this.interfaceLanguage = (params.get('interface') || 'en').toLowerCase();
 		},
 		async translate() {
 			this.message = '';
@@ -237,7 +233,6 @@ Magpie.Views.commonshelper = {
 			this.page = '';
 			this.warnings = [];
 			this.nameCollision = false;
-			this.renamedFrom = '';
 			if (!this.bareImage) {
 				this.message = this.t('magpie_enter_file_name');
 				return false;
@@ -293,7 +288,6 @@ Magpie.Views.commonshelper = {
 			const free = await this.freeCommonsName(wanted);
 			if (!free.changed) return;
 			this.newname = free.name;
-			this.renamedFrom = wanted;
 			this.nameCollision = true;
 			this.warnings.unshift(this.t('magpie_name_changed', [wanted, free.name]));
 		},
@@ -406,10 +400,7 @@ Magpie.Views.commonshelper = {
 			let failed = 0;
 			let autopatrolled = false;
 			try {
-				const rights = await Magpie.api.getRights();
-				if (rights.error && rights.error !== 'OK') throw new Error(rights.error);
-				const groups = (((rights.result || {}).query || {}).userinfo || {}).groups || [];
-				autopatrolled = groups.indexOf('autopatrolled') !== -1;
+				autopatrolled = await this.hasAutopatrolled();
 			} catch (error) {
 				this.batchBusy = false;
 				this.batchMessage = String(error.message || error);
@@ -419,19 +410,16 @@ Magpie.Views.commonshelper = {
 				row.status = 'uploading';
 				row.message = '';
 				try {
-					let description = row.text;
-					if (!autopatrolled) description = this.botMoveToCommons() + '\n\n' + description;
 					const result = await Magpie.api.uploadFromUrl({
 						url: row.sourceUrl,
 						newfile: row.newname.trim(),
-						desc: description,
+						desc: this.prepareDescription(row.text, autopatrolled),
 						comment: 'Transferred from ' + this.site + ' via #commonshelper',
 						ignorewarnings: this.ignorewarnings,
 						blockwarnings: ''
 					});
 					if (result.error && result.error !== 'OK') throw new Error(Magpie.uploadFailure(result));
-					const uploaded = result.res && result.res.upload && result.res.upload.filename;
-					row.page = Magpie.commonsPage(uploaded || row.newname);
+					row.page = Magpie.commonsPage(Magpie.uploadedName(result, row.newname));
 					row.status = 'done';
 					row.message = this.t('magpie_upload_success');
 					done++;
@@ -459,23 +447,17 @@ Magpie.Views.commonshelper = {
 			}
 			this.uploading = true;
 			try {
-				let description = this.text;
-				const rights = await Magpie.api.getRights();
-				if (rights.error && rights.error !== 'OK') throw new Error(rights.error);
-				const groups = (((rights.result || {}).query || {}).userinfo || {}).groups || [];
-				const autopatrolled = groups.indexOf('autopatrolled') !== -1;
-				if (!autopatrolled) description = this.botMoveToCommons() + '\n\n' + description;
+				const autopatrolled = await this.hasAutopatrolled();
 				const result = await Magpie.api.uploadFromUrl({
 					url: this.sourceUrl,
 					newfile: this.effectiveName,
-					desc: description,
+					desc: this.prepareDescription(this.text, autopatrolled),
 					comment: 'Transferred from ' + this.language + '.' + this.project + ' via #commonshelper',
 					ignorewarnings: this.ignorewarnings,
 					blockwarnings: ''
 				});
 				if (result.error && result.error !== 'OK') throw new Error(Magpie.uploadFailure(result));
-				const uploaded = result.res && result.res.upload && result.res.upload.filename;
-				this.page = Magpie.commonsPage(uploaded || this.effectiveName);
+				this.page = Magpie.commonsPage(Magpie.uploadedName(result, this.effectiveName));
 				this.uploadMessage = this.t('magpie_upload_success');
 			} catch (error) {
 				this.uploadMessage = String(error.message || error);
@@ -526,6 +508,15 @@ Magpie.Views.commonshelper = {
 			} finally {
 				this.nowCommonsBusy = false;
 			}
+		},
+		async hasAutopatrolled() {
+			const rights = await Magpie.api.getRights();
+			if (rights.error && rights.error !== 'OK') throw new Error(rights.error);
+			const groups = (((rights.result || {}).query || {}).userinfo || {}).groups || [];
+			return groups.includes('autopatrolled');
+		},
+		prepareDescription(text, autopatrolled) {
+			return autopatrolled ? text : this.botMoveToCommons() + '\n\n' + text;
 		},
 		botMoveToCommons() {
 			const now = new Date();
