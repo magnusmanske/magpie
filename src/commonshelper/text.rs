@@ -26,6 +26,7 @@ pub enum Categories {
     Remove,
 }
 
+/// Builds the Commons description for one file.
 pub async fn build(
     http: &reqwest::Client,
     catalog: &Catalog,

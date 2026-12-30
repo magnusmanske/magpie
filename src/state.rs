@@ -16,6 +16,7 @@ pub const USER_AGENT: &str = wikimisc::user_agent!(
     description = "https://magpie.toolforge.org/"
 );
 
+/// Shared service state for every request handler.
 pub struct AppState {
     pub config: Config,
     /// For Wikimedia API reads.
@@ -36,6 +37,7 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Builds the HTTP clients, cookie key, OAuth client, replicas, and helper data.
     pub fn new(config: Config) -> Result<Self> {
         let http = wikimisc::http::client(USER_AGENT)?;
         // Source URLs come from users, so this client refuses private and

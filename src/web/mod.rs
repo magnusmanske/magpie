@@ -38,15 +38,18 @@ const TOOLS: &[&str] = &[
 pub struct SameOrigin(bool);
 
 impl SameOrigin {
+    /// Checks whether `headers` carry a same-origin signal.
     pub fn from_headers(headers: &HeaderMap) -> Self {
         Self(is_same_origin(headers))
     }
 
+    /// Whether the request came from this site.
     pub fn allows(self) -> bool {
         self.0
     }
 }
 
+/// Builds the application router with all tool routes and layers.
 pub fn router(state: Arc<AppState>) -> Router {
     // Everything that needs the state is merged first; `with_state` then makes
     // the router independent of it for the fallback and the layers.

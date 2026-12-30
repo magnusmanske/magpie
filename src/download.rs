@@ -25,6 +25,11 @@ pub fn client(user_agent: &str) -> Result<reqwest::Client> {
 /// Downloads `url` into a temporary file of at most `max_bytes`.
 ///
 /// Returns the file and its size. The temporary file is deleted when dropped.
+///
+/// # Errors
+/// Returns an error if the URL is rejected by the SSRF guard, the request
+/// fails, the file is empty or too large, or the temporary file cannot be
+/// written.
 pub async fn download(
     client: &reqwest::Client,
     url: &str,

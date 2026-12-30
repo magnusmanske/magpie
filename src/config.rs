@@ -13,6 +13,7 @@ const DEFAULT_MAX_UPLOAD_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 /// Chunk size for large uploads; MediaWiki requires at least 1 KiB.
 const DEFAULT_CHUNK_SIZE: u64 = 5 * 1024 * 1024;
 
+/// Service configuration, loaded from a JSON file.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -65,6 +66,7 @@ fn default_chunk_size() -> u64 {
 }
 
 impl Config {
+    /// Loads configuration from `path`, resolving relative paths beside it.
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read config file {}", path.display()))?;

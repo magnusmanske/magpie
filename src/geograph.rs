@@ -30,6 +30,7 @@ const API_HOST: &str = "api.geograph.org.uk";
 /// Geograph's Cloudflare wants a recognizable agent.
 const USER_AGENT: &str = "geograph2commons (https://magpie.toolforge.org/)";
 
+/// Registers the Geograph proxy routes.
 pub fn routes() -> Router<Arc<crate::state::AppState>> {
     Router::new()
         .route("/geograph2commons/g2c", get(handler).post(handler))

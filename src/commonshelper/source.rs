@@ -25,6 +25,7 @@ pub struct Revision {
     pub url: String,
 }
 
+/// The source page's wikitext, templates, categories, and upload history.
 #[derive(Debug, Default)]
 pub struct SourceInfo {
     pub exists: bool,

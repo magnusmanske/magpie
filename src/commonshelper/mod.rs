@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::sync::Arc;
 
+/// Registers the CommonsHelper translation routes.
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/commonshelper/translate", get(handler).post(handler))

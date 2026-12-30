@@ -31,6 +31,7 @@ const NOT_AUTHORIZED: &str = "You have not authorised this tool yet; log in at /
 /// already on Commons, or was deleted before.
 const DEFAULT_BLOCKING_WARNINGS: &[&str] = &["duplicate", "duplicate-archive"];
 
+/// Registers the shared upload API routes.
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api.php", get(handler).post(handler))
@@ -92,6 +93,7 @@ impl Request {
     }
 }
 
+/// Handles `/api.php` and `/api`.
 pub async fn handler(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

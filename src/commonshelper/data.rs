@@ -40,6 +40,7 @@ pub struct Helper {
 #[serde(transparent)]
 pub struct Transwiki(pub HashMap<String, HashMap<String, String>>);
 
+/// Parsed CommonsHelper dictionaries.
 #[derive(Debug)]
 pub struct Catalog {
     pub common: Common,
@@ -48,6 +49,7 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Loads the embedded JSON data files.
     pub fn load() -> Result<Self> {
         Ok(Self {
             common: parse(include_str!("../../data/common.json"), "common.json")?,

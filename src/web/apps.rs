@@ -31,6 +31,7 @@ pub struct Url2CommonsForm {
     interface_language: Option<String>,
 }
 
+/// Handles the `url2commons` form POST and seeds the SPA bootstrap.
 pub async fn url2commons_form(Params(form): Params<Url2CommonsForm>) -> Response {
     let flag = |value: Option<String>| {
         value.is_some_and(|value| {

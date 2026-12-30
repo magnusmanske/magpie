@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Response};
 use wikimisc::wiki::UnknownWiki;
 
+/// An error that can be rendered as an HTTP response.
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     /// The message is shown to the user.
