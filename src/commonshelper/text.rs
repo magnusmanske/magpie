@@ -1135,6 +1135,18 @@ fn category_links(text: &str, language2: &str, category: &str) -> String {
         .collect()
 }
 
+fn collect_existing_templates(answer: &serde_json::Value) -> HashSet<String> {
+    let mut existing = HashSet::new();
+    for page in answer["query"]["pages"].as_array().into_iter().flatten() {
+        if page.get("missing").is_none()
+            && let Some(title) = page["title"].as_str()
+        {
+            existing.insert(normalise_title(title));
+        }
+    }
+    existing
+}
+
 async fn existing_templates(http: &reqwest::Client, titles: &[String]) -> HashSet<String> {
     let mut existing = HashSet::new();
     let unique: BTreeSet<&str> = titles.iter().map(String::as_str).collect();
@@ -1143,15 +1155,7 @@ async fn existing_templates(http: &reqwest::Client, titles: &[String]) -> HashSe
         let joined = chunk.join("|");
         let params = [("action", "query"), ("titles", joined.as_str())];
         match wiki_api::api_post(http, &Wiki::commons(), &params).await {
-            Ok(answer) => {
-                for page in answer["query"]["pages"].as_array().into_iter().flatten() {
-                    if page.get("missing").is_none()
-                        && let Some(title) = page["title"].as_str()
-                    {
-                        existing.insert(normalise_title(title));
-                    }
-                }
-            }
+            Ok(answer) => existing.extend(collect_existing_templates(&answer)),
             Err(e) => tracing::warn!("checking license templates on Commons failed: {e}"),
         }
     }
@@ -1309,6 +1313,28 @@ mod tests {
         }
     }
 
+    async fn run_catalog(
+        catalog: &Catalog,
+        source: &SourceInfo,
+        image: &str,
+        language: &str,
+        project: &str,
+        categories: Categories,
+        existing: &[&str],
+    ) -> Result<UploadText, String> {
+        let existing: HashSet<String> = existing.iter().map(|s| (*s).to_string()).collect();
+        build_with(
+            catalog,
+            source,
+            image,
+            language,
+            project,
+            categories,
+            |_| ready(existing.clone()),
+        )
+        .await
+    }
+
     async fn run_with(
         source: &SourceInfo,
         language: &str,
@@ -1317,15 +1343,14 @@ mod tests {
         existing: &[&str],
     ) -> Result<UploadText, String> {
         let catalog = Catalog::load().unwrap();
-        let existing: HashSet<String> = existing.iter().map(|s| (*s).to_string()).collect();
-        build_with(
+        run_catalog(
             &catalog,
             source,
             "File:Test.jpg",
             language,
             project,
             categories,
-            |_| ready(existing.clone()),
+            existing,
         )
         .await
     }
@@ -1348,15 +1373,8 @@ mod tests {
         existing: &[&str],
     ) -> Result<UploadText, String> {
         let catalog = Catalog::load().unwrap();
-        let existing: HashSet<String> = existing.iter().map(|s| (*s).to_string()).collect();
-        build_with(
-            &catalog,
-            source,
-            image,
-            language,
-            project,
-            categories,
-            |_| ready(existing.clone()),
+        run_catalog(
+            &catalog, source, image, language, project, categories, existing,
         )
         .await
     }
@@ -2488,5 +2506,229 @@ mod tests {
         );
         assert_eq!(normalise_title("Template:Foo_bar"), "Template:Foo bar");
         assert_eq!(short_timestamp(""), "");
+    }
+
+    #[tokio::test]
+    async fn german_free_text_is_used_when_the_info_template_name_is_absent() {
+        let mut catalog = Catalog::load().unwrap();
+        catalog.helper.info_template_names.remove("de");
+        let source = source_with(
+            "* Beschreibung: Ein Haus\n* Quelle: Eigenes Foto\n* Datum: 2020\n\
+             * Fotograf: Me\n* Lizenz: CC-BY-SA 4.0\nSonstiges",
+            &[],
+            &[],
+        );
+        let built = run_catalog(
+            &catalog,
+            &source,
+            "File:Test.jpg",
+            "de",
+            "wikipedia",
+            Categories::Keep,
+            &[],
+        )
+        .await
+        .unwrap();
+        assert_contains(&built.text, "|Description={{de|Ein Haus\nSonstiges}}\n");
+        assert_contains(
+            &built.text,
+            "|Source={{transferred from|de.wikipedia}}<br/>\n(Original text : ''Eigenes Foto'')\n",
+        );
+        assert_contains(&built.text, "|Date=2020<br/>\n{{Original upload date|}}\n");
+        assert_contains(
+            &built.text,
+            "|Author=Me<br/>\n{{Original uploader||wikipedia|de}}\n",
+        );
+        assert_contains(&built.text, "|Permission=CC-BY-SA 4.0\n");
+    }
+
+    #[tokio::test]
+    async fn self_templates_keep_deprecated_and_unrelated_licenses() {
+        let source = source_with("{{self|GFDL}} body", &["PD", "CC-BY-SA-4.0"], &[]);
+        let built = run_with(
+            &source,
+            "en",
+            "wikipedia",
+            Categories::Keep,
+            &["Template:PD", "Template:CC-BY-SA-4.0"],
+        )
+        .await
+        .unwrap();
+        assert_contains(&built.text, "{{CC-BY-SA-4.0}}");
+        assert_contains(
+            &built.text,
+            "{{self|author={{User at project||wikipedia|en}}|GFDL}}",
+        );
+        assert_contains(
+            &built.text,
+            "|Permission=CC-BY-SA-4.0; Released under the [[GNU Free Documentation License]].\n",
+        );
+        assert!(built.is_good);
+        assert!(!built.text.contains("do not appear to exist"));
+    }
+
+    #[tokio::test]
+    async fn self_template_good_licenses_contribute_permission() {
+        let source = source_with("{{self|CC-BY-SA-4.0}} body", &["CC-BY-SA-4.0"], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n{{self|author={{User at project||wikipedia|en}}|CC-BY-SA-4.0}}\n",
+        );
+        assert_contains(&built.text, "|Permission=CC-BY-SA-4.0.\n");
+        assert!(built.is_good);
+    }
+
+    #[tokio::test]
+    async fn information_templates_are_not_licensed_or_listed_missing() {
+        let source = source_with(
+            "{{Popis souboru\n|popis=Popis\n}}",
+            &["Information", "Popis souboru"],
+            &[],
+        );
+        let built = run(&source, "cs", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{cs|Popis}}\n");
+        assert_contains(
+            &built.text,
+            "== {{int:license-header}} ==\n\n\n== {{Original upload log}} ==\n",
+        );
+        assert!(!built.text.contains("do not appear to exist"));
+        assert!(!built.is_good);
+    }
+
+    #[tokio::test]
+    async fn information_template_handles_flags_and_empty_values() {
+        let source = source_with(
+            "{{Information\n|Description=Line\n|JustAFlag\n|Source=Src\n}}",
+            &[],
+            &[],
+        );
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|Line}}\n");
+        assert_contains(
+            &built.text,
+            "|Source={{transferred from|en.wikipedia}}<br/>\n(Original text : ''Src'')\n",
+        );
+        assert_contains(&built.text, "|Permission=''See license section.''\n");
+    }
+
+    #[tokio::test]
+    async fn information_template_with_empty_trailing_field_defaults_description() {
+        let source = source_with("{{Information\n|Description=\n}}", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "|Description={{en|''no original description''}}\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn information_template_lookup_is_case_insensitive() {
+        let source = source_with("{{information\n|description=Case\n}}\nrest", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|Case<br/>\nrest}}\n");
+    }
+
+    #[tokio::test]
+    async fn missing_source_language_categories_are_skipped() {
+        let source = source_with("body [[Category:Foo]]", &[], &[]);
+        let removed = run(&source, "xx", "wikipedia", Categories::Remove)
+            .await
+            .unwrap();
+        assert_contains(&removed.text, "|Description={{xx|body}}\n");
+
+        let kept = run(&source, "xx", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &kept.text,
+            "|Description={{xx|body [[:xx:Category:Foo|]]}}\n",
+        );
+        assert_contains(&kept.text, "[[Category:Foo]]");
+    }
+
+    #[tokio::test]
+    async fn heading_only_descriptions_become_empty() {
+        let source = source_with("== Heading ==", &[], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(
+            &built.text,
+            "|Description={{en|''no original description''}}\n",
+        );
+    }
+
+    #[tokio::test]
+    async fn literal_self_templates_are_dropped_without_a_license() {
+        let source = source_with("{{self|GFDL}} body", &["Self", "Self2"], &[]);
+        let built = run(&source, "en", "wikipedia", Categories::Keep)
+            .await
+            .unwrap();
+        assert_contains(&built.text, "|Description={{en|body}}\n");
+        assert!(!built.text.contains("Template:Self"));
+        assert!(!built.text.contains("Template:Self2"));
+        assert!(built.is_good);
+    }
+
+    #[test]
+    fn existing_template_responses_keep_only_present_titles() {
+        let answer = serde_json::json!({"query": {"pages": [
+            {"title": "Template:pd-self"},
+            {"title": "Template:foo_bar"},
+            {"title": "Template:Missing", "missing": ""},
+            {"missing": true},
+            {"title": 5}
+        ]}});
+        assert_eq!(
+            collect_existing_templates(&answer),
+            HashSet::from([
+                "Template:Pd-self".to_string(),
+                "Template:Foo bar".to_string(),
+            ])
+        );
+        assert!(collect_existing_templates(&serde_json::json!({})).is_empty());
+        assert!(
+            collect_existing_templates(&serde_json::json!({"query": {"pages": "bad"}})).is_empty()
+        );
+    }
+
+    #[test]
+    fn invalid_category_patterns_are_ignored() {
+        assert_eq!(remove_category_links("keep", "de", "["), "keep");
+        assert_eq!(category_links("keep", "de", "["), "");
+    }
+
+    #[test]
+    fn rewrite_license_drops_redundant_disclaimer_self_templates() {
+        let catalog = Catalog::load().unwrap();
+        let license = rewrite_license(
+            &catalog,
+            "en",
+            "wikipedia",
+            "Old",
+            "{{GFDL-user-en-no-disclaimers}}\n{{GFDL-self-no-disclaimers}}".to_string(),
+            &[],
+        );
+        assert_eq!(license, "{{GFDL-user-en-no-disclaimers|Old}}");
+    }
+
+    #[test]
+    fn combining_self2_licenses_tracks_their_parameters() {
+        let mut licenses =
+            BTreeMap::from([("Template:Self2".to_string(), "Template:Self2".to_string())]);
+        let license = combine_licenses(&["Template:Self2|GFDL|bar".to_string()], &mut licenses);
+        assert_eq!(license, "{{Self2|GFDL|bar}}");
+        assert!(licenses.is_empty());
     }
 }
