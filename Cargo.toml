@@ -13,8 +13,8 @@ axum = "0.8"
 axum-extra = { version = "0.12", features = ["cookie-private"] }
 clap = { version = "4", features = ["derive", "env"] }
 include_dir = "0.7"
-mediawiki_upload = { version = "0.1.2", features = ["wikimedia"] }
-mimalloc = { version = "0.1", features = ["secure"] }
+mediawiki_upload = { version = "0.2.0", features = ["wikimedia"] }
+mimalloc = { version = "3.7", features = ["secure"] }
 mime_guess = "2"
 percent-encoding = "2"
 regex = "1"
@@ -28,7 +28,7 @@ tower-http = { version = "0.7", features = ["fs", "set-header"] }
 tracing = "0.1"
 url = "2"
 urlencoding = "2"
-wikimisc = { version="0.3", features = [
+wikimisc = { version="0.4", features = [
     "format",
     "http",
     "logging",
