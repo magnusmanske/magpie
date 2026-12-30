@@ -125,7 +125,6 @@ Magpie.Views.flickr2commons = (function () {
 					</div>
 				</div>
 
-				<aside v-if="loaded_context"
 				<aside v-if="loaded_context" class="f2c-source-info" :aria-label="t('magpie_loaded_source_aria')">
 					<div class="f2c-source-info__content">
 						<strong class="f2c-source-info__type">{{ loaded_context_type }}</strong>
@@ -1301,7 +1300,6 @@ Magpie.Views.flickr2commons = (function () {
 				file.error_message = '';
 				file.error_link = '';
 				this.transfers_running++;
-				setTimeout(() => this.transferAll(), 0);
 				setTimeout(() => this.transferAll(), 0);
 				this.runOneTransfer(file).finally(() => {
 					this.transfers_running--;
