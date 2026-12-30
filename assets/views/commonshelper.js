@@ -411,10 +411,7 @@ Magpie.Views.commonshelper = {
 				row.message = '';
 				try {
 					row.page = await this.uploadTranslated(
-						row.sourceUrl,
-						row.newname.trim(),
-						row.text,
-						autopatrolled,
+						row.sourceUrl, row.newname.trim(), row.text, autopatrolled,
 						'Transferred from ' + this.site + ' via #commonshelper');
 					row.status = 'done';
 					row.message = this.t('magpie_upload_success');
@@ -445,10 +442,7 @@ Magpie.Views.commonshelper = {
 			try {
 				const autopatrolled = await this.hasAutopatrolled();
 				this.page = await this.uploadTranslated(
-					this.sourceUrl,
-					this.effectiveName,
-					this.text,
-					autopatrolled,
+					this.sourceUrl, this.effectiveName, this.text, autopatrolled,
 					'Transferred from ' + this.language + '.' + this.project + ' via #commonshelper');
 				this.uploadMessage = this.t('magpie_upload_success');
 			} catch (error) {
@@ -503,12 +497,9 @@ Magpie.Views.commonshelper = {
 		},
 		async uploadTranslated(sourceUrl, newfile, text, autopatrolled, comment) {
 			const result = await Magpie.api.uploadFromUrl({
-				url: sourceUrl,
-				newfile: newfile,
-				desc: this.prepareDescription(text, autopatrolled),
-				comment: comment,
-				ignorewarnings: this.ignorewarnings,
-				blockwarnings: ''
+				url: sourceUrl, newfile: newfile,
+				desc: this.prepareDescription(text, autopatrolled), comment: comment,
+				ignorewarnings: this.ignorewarnings, blockwarnings: ''
 			});
 			if (result.error && result.error !== 'OK') throw new Error(Magpie.uploadFailure(result));
 			return Magpie.commonsPage(Magpie.uploadedName(result, newfile));

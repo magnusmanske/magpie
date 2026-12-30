@@ -362,10 +362,8 @@ Magpie.flickr = (function () {
 			const info = data.wiki.info || {};
 			const finalDesc = (newDesc && newDesc !== '') ? newDesc : (info.desc || '');
 			let wikitext = informationBlock({
-				description: finalDesc,
-				source: info.source || '',
-				date: wikitextDate(info.date),
-				author: info.author || '',
+				description: finalDesc, source: info.source || '',
+				date: wikitextDate(info.date), author: info.author || '',
 				permission: info.permission || ''
 			});
 
@@ -401,11 +399,7 @@ Magpie.flickr = (function () {
 			const date = wikitextDate(file.datetaken || file.date_taken || '');
 			const licence = LICENSE_TEMPLATES[String(file.license)] || '';
 			let wikitext = informationBlock({
-				description: description,
-				source: source,
-				date: date,
-				author: author,
-				permission: null
+				description: description, source: source, date: date, author: author, permission: null
 			});
 			if (licence) {
 				wikitext += '\n=={{int:license-header}}==\n{{' + licence + '}}\n';
