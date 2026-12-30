@@ -12,25 +12,40 @@ pub use params::Params;
 
 use crate::state::AppState;
 use axum::Router;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::routing::get;
 use std::sync::Arc;
 use std::time::Duration;
 use tower_http::set_header::SetResponseHeaderLayer;
+use wikimisc::server::is_same_origin;
 
-pub use wikimisc::server::{is_same_origin, moved};
+pub use wikimisc::server::moved;
 
 /// Large downloads and uploads may legitimately take minutes.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 const HEALTH_PATH: &str = "/healthz";
 
 /// The tools with a page of their own; each is a route in the Vue app.
-pub const TOOLS: &[&str] = &[
+const TOOLS: &[&str] = &[
     "flickr2commons",
     "url2commons",
     "geograph2commons",
     "commonshelper",
 ];
+
+/// Whether a request came from this site; write actions and proxies need it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SameOrigin(bool);
+
+impl SameOrigin {
+    pub fn from_headers(headers: &HeaderMap) -> Self {
+        Self(is_same_origin(headers))
+    }
+
+    pub fn allows(self) -> bool {
+        self.0
+    }
+}
 
 pub fn router(state: Arc<AppState>) -> Router {
     // Everything that needs the state is merged first; `with_state` then makes

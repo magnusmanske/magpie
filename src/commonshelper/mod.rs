@@ -4,7 +4,7 @@
 //! The front-end calls `/commonshelper/translate` with the same parameters
 //! the PHP tool took, then uploads the result through the shared API.
 
-pub mod data;
+mod data;
 mod source;
 mod text;
 

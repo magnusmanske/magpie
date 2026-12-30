@@ -9,7 +9,7 @@ mod flickr;
 mod user;
 
 use crate::state::AppState;
-use crate::web::{AppError, Params, is_same_origin, jsonp};
+use crate::web::{AppError, Params, SameOrigin, jsonp};
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -97,6 +97,7 @@ pub async fn handler(
     headers: HeaderMap,
     Params(request): Params<Request>,
 ) -> Result<Response, AppError> {
+    let same_origin = SameOrigin::from_headers(&headers);
     // The OAuth handshake and the bookkeeping actions need no logged-in user.
     if let (Some(verifier), Some(token)) = (&request.oauth_verifier, &request.oauth_token) {
         return Ok(login_callback(&state, state.cookies(&headers), verifier, token).await);
@@ -121,10 +122,10 @@ pub async fn handler(
         return Ok(flickr::key(&state));
     }
     if action == "flickr_api" {
-        return Ok(flickr::proxy(&state, &request.params, is_same_origin(&headers)).await);
+        return Ok(flickr::proxy(&state, &request.params, same_origin).await);
     }
     if action == "flickr_thumb" {
-        return Ok(flickr::thumbnail(&state, &request.url, is_same_origin(&headers)).await);
+        return Ok(flickr::thumbnail(&state, &request.url, same_origin).await);
     }
     if action == "check_existing_commons_filenames" {
         return Ok(flickr::existing_filenames(&state, &request.filenames).await);
@@ -155,7 +156,6 @@ pub async fn handler(
         ("data".to_string(), json!([])),
     ]);
     let writes = ["setpagetext", "upload", "upload_from_url", "sdc"];
-    let same_origin = is_same_origin(&headers);
     let result: Result<(), String> = match action {
         "checkauth" | "get_rights" => user.check().await.map(|rights| {
             let key = if action == "checkauth" {
@@ -166,7 +166,7 @@ pub async fn handler(
             out.insert(key.to_string(), rights);
         }),
         // Changes only from this site: other sites could otherwise act in the user's name.
-        a if writes.contains(&a) && !same_origin => {
+        a if writes.contains(&a) && !same_origin.allows() => {
             Err("Requests must come from this site".to_string())
         }
         "setpagetext" => {

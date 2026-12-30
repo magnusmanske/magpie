@@ -11,10 +11,10 @@ use wikimisc::oauth1::{OAuth, Token};
 const EDIT_DELAY: Duration = Duration::from_secs(1);
 
 pub(super) struct User<'a> {
-    pub oauth: &'a OAuth,
-    pub token: Option<Token>,
-    pub api_url: String,
-    pub state: &'a AppState,
+    pub(super) oauth: &'a OAuth,
+    pub(super) token: Option<Token>,
+    pub(super) api_url: String,
+    pub(super) state: &'a AppState,
 }
 
 impl User<'_> {

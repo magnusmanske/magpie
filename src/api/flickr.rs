@@ -6,7 +6,7 @@
 //! Commons API when no replicas are configured.
 
 use crate::state::AppState;
-use crate::web::json;
+use crate::web::{SameOrigin, json};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use mediawiki_upload::FileName;
@@ -33,6 +33,10 @@ const FLICKR_DOMAINS: &[&str] = &[
 const PREFIX_BATCH: usize = 1000;
 /// `IN (…)` lists per query.
 const NAME_BATCH: usize = 500;
+/// Per-file status in `check_existing_commons_filenames`.
+const NAME_UNUSED: u8 = 0;
+const NAME_EXISTS: u8 = 1;
+const NAME_DELETED: u8 = 2;
 const PAGE_TITLES_SQL: &str =
     "SELECT DISTINCT page_title FROM page WHERE page_namespace=6 AND page_title IN ({})";
 const DELETED_TITLES_SQL: &str = "SELECT DISTINCT log_title FROM logging \
@@ -64,24 +68,26 @@ const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(15);
 const THUMBNAIL_MAX_BYTES: usize = 10 * 1024 * 1024;
 
 fn configured_key(state: &AppState) -> Option<String> {
-    let from_file = state
+    state
         .config
         .flickr_key_file
         .as_ref()
         .and_then(|path| std::fs::read_to_string(path).ok())
-        .map(|text| text.trim().to_string())
-        .filter(|key| !key.is_empty());
-    from_file
+        .and_then(|key| non_empty(&key))
         .or_else(|| {
             std::env::var("FLICKR_ACCESS_KEY")
                 .ok()
-                .map(|key| key.trim().to_string())
+                .and_then(|key| non_empty(&key))
         })
-        .filter(|key| !key.is_empty())
+}
+
+fn non_empty(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// `action=get_flickr_key`: a JSON string, or a status message.
-pub fn key(state: &AppState) -> Response {
+pub(super) fn key(state: &AppState) -> Response {
     match configured_key(state) {
         Some(key) => json(json!({"status": "OK", "data": key})),
         None => json(json!({"status": "Flickr API key is not configured"})),
@@ -91,8 +97,8 @@ pub fn key(state: &AppState) -> Response {
 /// `action=flickr_api`: read-only Flickr API proxy. Flickr's API is not in the
 /// Toolforge CSP's `connect-src`, and keeping the key server-side also avoids
 /// sending it to every browser.
-pub async fn proxy(state: &AppState, raw_params: &str, same_origin: bool) -> Response {
-    if !same_origin {
+pub(super) async fn proxy(state: &AppState, raw_params: &str, same_origin: SameOrigin) -> Response {
+    if !same_origin.allows() {
         return json(flickr_failure("Requests must come from this site"));
     }
     let Ok(params) = serde_json::from_str::<Value>(raw_params) else {
@@ -124,14 +130,18 @@ pub async fn proxy(state: &AppState, raw_params: &str, same_origin: bool) -> Res
 
 /// `action=flickr_thumb`: proxy a Flickr thumbnail, which the CSP would also
 /// block. Only HTTPS URLs on Flickr's static image hosts are accepted.
-pub async fn thumbnail(state: &AppState, raw_url: &str, same_origin: bool) -> Response {
-    if !same_origin {
+pub(super) async fn thumbnail(
+    state: &AppState,
+    raw_url: &str,
+    same_origin: SameOrigin,
+) -> Response {
+    if !same_origin.allows() {
         return StatusCode::FORBIDDEN.into_response();
     }
     let Some(url) = flickr_thumbnail_url(raw_url) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let response = match state
+    let mut response = match state
         .download
         .get(url)
         .timeout(THUMBNAIL_TIMEOUT)
@@ -156,7 +166,6 @@ pub async fn thumbnail(state: &AppState, raw_url: &str, same_origin: bool) -> Re
     if !content_type.starts_with("image/") {
         return StatusCode::BAD_GATEWAY.into_response();
     }
-    let mut response = response;
     let mut body = Vec::new();
     loop {
         match response.chunk().await {
@@ -243,7 +252,7 @@ fn flickr_url(method: &str, key: &str, params: &Value) -> Result<Url, String> {
 
 /// `action=check_existing_commons_filenames`: `0` unused, `1` exists,
 /// `2` deleted before.
-pub async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
+pub(super) async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
     let Ok(names) = serde_json::from_str::<Vec<String>>(filenames) else {
         return json(json!({"status": "Invalid filename list"}));
     };
@@ -251,7 +260,7 @@ pub async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
     for name in names {
         let name = wiki_file_name(&name);
         if !name.is_empty() {
-            status.insert(name, 0);
+            status.insert(name, NAME_UNUSED);
         }
     }
     if status.is_empty() {
@@ -272,21 +281,17 @@ pub async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
         &mut conn,
         PAGE_TITLES_SQL,
         "page_title",
-        1,
+        NAME_EXISTS,
         &names,
         &mut status,
     )
     .await;
-    let deleted: Vec<String> = status
-        .iter()
-        .filter(|(_, s)| **s == 0)
-        .map(|(name, _)| name.clone())
-        .collect();
+    let deleted = names_with_status(&status, NAME_UNUSED);
     mark_existing(
         &mut conn,
         DELETED_TITLES_SQL,
         "log_title",
-        2,
+        NAME_DELETED,
         &deleted,
         &mut status,
     )
@@ -294,7 +299,16 @@ pub async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
     json(json!({"status": "OK", "data": {"files": status}}))
 }
 
-/// Marks every `names` entry that appears in the query's `column` with `mark`.
+fn names_with_status(status: &BTreeMap<String, u8>, wanted: u8) -> Vec<String> {
+    status
+        .iter()
+        .filter(|(_, value)| **value == wanted)
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Marks every `names` entry found by `sql` in `column` with `mark`; `{}` in
+/// `sql` is replaced by the chunk's placeholders.
 async fn mark_existing(
     conn: &mut wikimisc::mysql_async::Conn,
     sql: &str,
@@ -340,25 +354,21 @@ async fn api_fallback(
                         && let Some(title) =
                             page["title"].as_str().and_then(|t| t.strip_prefix("File:"))
                     {
-                        status.insert(title.to_string(), 1);
+                        status.insert(title.to_string(), NAME_EXISTS);
                     }
                 }
             }
             Err(e) => tracing::warn!("Commons API check failed: {e}"),
         }
     }
-    let missing: Vec<String> = status
-        .iter()
-        .filter(|(_, s)| **s == 0)
-        .map(|(name, _)| name.clone())
-        .collect();
+    let missing = names_with_status(&status, NAME_UNUSED);
     for name in missing {
         let Ok(filename) = FileName::new(&name) else {
             continue;
         };
         match state.commons.was_deleted(&filename).await {
             Ok(true) => {
-                status.insert(name, 2);
+                status.insert(name, NAME_DELETED);
             }
             Ok(false) => {}
             Err(e) => tracing::warn!("deletion log check failed: {e}"),
@@ -368,7 +378,7 @@ async fn api_fallback(
 }
 
 /// `action=check_flickr_files_in_commons`: Flickr photo id => Commons file name.
-pub async fn files_in_commons(state: &AppState, data: &str) -> Response {
+pub(super) async fn files_in_commons(state: &AppState, data: &str) -> Response {
     let Ok(data) = serde_json::from_str::<Value>(data) else {
         return json(json!({"status": "Invalid data"}));
     };
@@ -533,6 +543,12 @@ fn escape_like(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_keys_are_ignored() {
+        assert_eq!(non_empty(" key "), Some("key".to_string()));
+        assert_eq!(non_empty("  "), None);
+    }
 
     #[test]
     fn flickr_proxy_allows_only_known_methods_and_scalars() {
