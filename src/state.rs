@@ -1,7 +1,7 @@
 //! What every request handler can use. Shared via `Arc`.
 
 use crate::config::Config;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use axum::http::HeaderMap;
 use axum_extra::extract::PrivateCookieJar;
 use axum_extra::extract::cookie::Key;
@@ -89,12 +89,16 @@ fn oauth(ini: &Path, http: &reqwest::Client) -> Option<OAuth> {
 
 fn decode_hex(hex: &str) -> Result<Vec<u8>> {
     let hex = hex.trim();
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| {
-            hex.get(i..i + 2)
-                .and_then(|b| u8::from_str_radix(b, 16).ok())
-                .context("cookie_key is not hex")
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        bail!("cookie_key is not hex");
+    }
+    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+    pairs
+        .iter()
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair.as_slice())
+                .map_err(|_| anyhow!("cookie_key is not hex"))?;
+            u8::from_str_radix(pair, 16).context("cookie_key is not hex")
         })
         .collect()
 }
@@ -108,7 +112,7 @@ mod tests {
         assert_eq!(decode_hex("00ff10").unwrap(), [0, 255, 16]);
         assert_eq!(decode_hex(" 00FF ").unwrap(), [0, 255]);
         assert!(decode_hex("").unwrap().is_empty());
-        for bad in ["0", "0g", "not hex"] {
+        for bad in ["0", "0g", "not hex", "+1"] {
             assert!(decode_hex(bad).is_err(), "{bad}");
         }
     }

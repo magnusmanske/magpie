@@ -23,11 +23,12 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Params<T> {
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.starts_with("application/x-www-form-urlencoded"));
-        let body = match is_form {
-            true => Bytes::from_request(request, state)
+        let body = if is_form {
+            Bytes::from_request(request, state)
                 .await
-                .map_err(|e| AppError::BadRequest(e.body_text()))?,
-            false => Bytes::new(),
+                .map_err(|e| AppError::BadRequest(e.body_text()))?
+        } else {
+            Bytes::new()
         };
         merge(&query, &body).map(Params)
     }

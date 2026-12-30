@@ -28,18 +28,13 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct Request {
-    #[serde(default)]
     image: String,
-    #[serde(default)]
     language: String,
-    #[serde(default)]
     lang: String,
-    #[serde(default)]
     project: String,
-    #[serde(default)]
     newname: String,
-    #[serde(default)]
     remove_categories: String,
 }
 

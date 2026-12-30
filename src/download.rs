@@ -5,7 +5,7 @@
 //! file rather than held in memory. Downloads and uploads are separate steps:
 //! [`mediawiki_upload`] only needs a path.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 
@@ -30,7 +30,7 @@ pub async fn download(
     url: &str,
     max_bytes: u64,
 ) -> Result<(tempfile::NamedTempFile, u64)> {
-    let parsed = wikimisc::http::ssrf::guard_url(url).map_err(|e| anyhow!("{e}"))?;
+    let parsed = wikimisc::http::ssrf::guard_url(url)?;
     let mut response = client
         .get(parsed)
         .send()

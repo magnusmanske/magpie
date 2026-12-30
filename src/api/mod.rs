@@ -38,41 +38,30 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct Request {
     action: Option<String>,
     botmode: Option<String>,
     callback: Option<String>,
     site: Option<String>,
-    #[serde(default)]
     page: String,
-    #[serde(default)]
     text: String,
-    #[serde(default)]
     summary: String,
-    #[serde(default)]
     basetimestamp: String,
-    #[serde(default)]
     url: String,
-    #[serde(default)]
     newfile: String,
-    #[serde(default)]
     desc: String,
-    #[serde(default)]
     comment: String,
     ignorewarnings: Option<String>,
     blockwarnings: Option<String>,
-    #[serde(default)]
     params: String,
     oauth_verifier: Option<String>,
     oauth_token: Option<String>,
     /// Flickr bookkeeping: a JSON object of owners and file ids.
-    #[serde(default)]
     data: String,
     /// Flickr bookkeeping: a JSON array of file names.
-    #[serde(default)]
     filenames: String,
     /// Change tags for the upload log entry, `|`- or `,`-separated.
-    #[serde(default)]
     tags: String,
 }
 
@@ -112,7 +101,7 @@ pub async fn handler(
     if let (Some(verifier), Some(token)) = (&request.oauth_verifier, &request.oauth_token) {
         return Ok(login_callback(&state, state.cookies(&headers), verifier, token).await);
     }
-    let action = request.action.clone().unwrap_or_default();
+    let action = request.action.as_deref().unwrap_or_default();
     if action == "logout" {
         return Ok((
             SESSION.without_tokens(state.cookies(&headers)),
@@ -167,7 +156,7 @@ pub async fn handler(
     ]);
     let writes = ["setpagetext", "upload", "upload_from_url", "sdc"];
     let same_origin = is_same_origin(&headers);
-    let result: Result<(), String> = match action.as_str() {
+    let result: Result<(), String> = match action {
         "checkauth" | "get_rights" => user.check().await.map(|rights| {
             let key = if action == "checkauth" {
                 "data"
@@ -287,6 +276,14 @@ fn blocking_warnings(raw: Option<&str>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_fields_default_to_empty() {
+        let request: Request = serde_json::from_str("{}").unwrap();
+        assert!(request.action.is_none());
+        assert!(request.page.is_empty());
+        assert!(request.tags.is_empty());
+    }
 
     #[test]
     fn warning_lists() {
