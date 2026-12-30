@@ -640,7 +640,8 @@ pub async fn build(
         fin.push_str(&orig_cats);
     }
 
-    let already_wrapped = description.split('|').next() == Some(format!("{{{{{language}").as_str());
+    let wrapper = format!("{{{{{language}");
+    let already_wrapped = description.split('|').next() == Some(wrapper.as_str());
     if !language.is_empty() && !already_wrapped {
         description = format!("{{{{{language}|{description}}}}}");
     }
