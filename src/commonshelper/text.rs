@@ -858,26 +858,35 @@ fn parse_german(
     )
 }
 
+fn category_regex(language2: &str, category: &str, capture: bool) -> Option<Regex> {
+    let body = if capture {
+        format!("({category}:.*?)")
+    } else {
+        format!("{category}:.*?")
+    };
+    let pattern = format!(r"\[\[:{}:{}]]", regex::escape(language2), body);
+    RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .build()
+        .ok()
+}
+
 fn remove_category_links(text: &str, language2: &str, category: &str) -> String {
-    let pattern = format!(r"\[\[:{}:{category}:.*?]]", regex::escape(language2));
-    match RegexBuilder::new(&pattern).case_insensitive(true).build() {
-        Ok(regex) => regex.replace_all(text, "").into_owned(),
-        Err(_) => text.to_string(),
+    match category_regex(language2, category, false) {
+        Some(regex) => regex.replace_all(text, "").into_owned(),
+        None => text.to_string(),
     }
 }
 
 fn category_links(text: &str, language2: &str, category: &str) -> String {
-    let pattern = format!(r"\[\[:{}:({category}:.*?)]]", regex::escape(language2));
-    let Ok(regex) = RegexBuilder::new(&pattern).case_insensitive(true).build() else {
+    let Some(regex) = category_regex(language2, category, true) else {
         return String::new();
     };
-    let mut out = String::new();
-    for captures in regex.captures_iter(text) {
-        if let Some(found) = captures.get(1) {
-            out.push_str(&format!("[[{}]]\n", found.as_str()));
-        }
-    }
-    out
+    regex
+        .captures_iter(text)
+        .filter_map(|captures| captures.get(1))
+        .map(|found| format!("[[{}]]\n", found.as_str()))
+        .collect()
 }
 
 async fn existing_templates(http: &reqwest::Client, titles: &[String]) -> HashSet<String> {

@@ -59,11 +59,7 @@ pub async fn url2commons_form(Params(form): Params<Url2CommonsForm>) -> Response
     if run {
         bootstrap.insert("run".into(), true.into());
     }
-    index_with_bootstrap(&Value::Object(bootstrap))
-}
-
-fn index_with_bootstrap(value: &Value) -> Response {
-    render_index(Some(value))
+    render_index(Some(&Value::Object(bootstrap)))
 }
 
 fn render_index(bootstrap: Option<&Value>) -> Response {
