@@ -81,3 +81,22 @@ async fn main() -> Result<()> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn cli_parses_the_config_and_port() {
+        let cli = Cli::try_parse_from(["magpie"]).unwrap();
+        assert_eq!(cli.config, PathBuf::from("config.json"));
+
+        let cli =
+            Cli::try_parse_from(["magpie", "--config", "other.json", "--port", "9000"]).unwrap();
+        assert_eq!(cli.config, PathBuf::from("other.json"));
+        assert_eq!(cli.port, 9000);
+
+        assert!(Cli::try_parse_from(["magpie", "--port", "nope"]).is_err());
+    }
+}

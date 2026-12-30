@@ -237,6 +237,64 @@ fn api_error(answer: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::Json;
+    use axum::extract::Form;
+    use axum::routing::post;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    use wikimisc::oauth1::Consumer;
+
+    type Sent = Arc<Mutex<Vec<HashMap<String, String>>>>;
+
+    async fn mock_api<F>(answer: F) -> (String, Sent)
+    where
+        F: Fn(&HashMap<String, String>) -> Value + Send + Sync + 'static,
+    {
+        let sent: Sent = Arc::new(Mutex::new(Vec::new()));
+        let recorded = sent.clone();
+        let answer = Arc::new(answer);
+        let app = axum::Router::new().route(
+            "/api",
+            post(move |Form(form): Form<HashMap<String, String>>| {
+                let recorded = recorded.clone();
+                let answer = answer.clone();
+                async move {
+                    let response = answer(&form);
+                    recorded.lock().unwrap().push(form);
+                    Json(response)
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://{addr}/api"), sent)
+    }
+
+    fn app_state() -> AppState {
+        AppState::new(serde_json::from_str("{}").unwrap()).unwrap()
+    }
+
+    fn oauth() -> OAuth {
+        OAuth::new(
+            Consumer::new("key", "secret", "agent"),
+            reqwest::Client::new(),
+        )
+    }
+
+    fn token() -> Token {
+        Token {
+            key: "tok".into(),
+            secret: "sec".into(),
+        }
+    }
+
+    fn autoconfirmed(form: &HashMap<String, String>) -> bool {
+        form.get("action").map(String::as_str) == Some("query")
+            && form.get("meta").map(String::as_str) == Some("userinfo")
+    }
 
     #[test]
     fn api_errors_become_messages() {
@@ -253,5 +311,241 @@ mod tests {
             api_error(&json!({"error": "plain"})).as_deref(),
             Some("plain")
         );
+    }
+
+    #[tokio::test]
+    async fn check_requires_a_token() {
+        let state = app_state();
+        let oauth = oauth();
+        let user = User {
+            oauth: &oauth,
+            token: None,
+            api_url: "http://127.0.0.1:1/api".into(),
+            state: &state,
+        };
+        assert_eq!(user.check().await.unwrap_err(), NOT_AUTHORIZED);
+        assert_eq!(
+            user.edit_page("P", "T", "", "").await.unwrap_err(),
+            NOT_AUTHORIZED
+        );
+        assert_eq!(
+            user.generic_action(json!({"action": "x"}))
+                .await
+                .unwrap_err(),
+            NOT_AUTHORIZED
+        );
+    }
+
+    #[tokio::test]
+    async fn check_accepts_only_autoconfirmed_users() {
+        let cases = [
+            (
+                json!({"query": {"userinfo": {"groups": ["autoconfirmed", "user"]}}}),
+                None,
+            ),
+            (
+                json!({"query": {"userinfo": {"anon": true, "groups": []}}}),
+                Some("not logged in"),
+            ),
+            (json!({"query": {}}), Some("not logged in")),
+            (
+                json!({"query": {"userinfo": {"groups": ["user"]}}}),
+                Some("autoconfirmed"),
+            ),
+            (json!({"error": "bad"}), Some("You have not authorised")),
+            (
+                json!({"error": {"code": "mwoauth-invalid-authorization"}}),
+                Some("You have not authorised"),
+            ),
+            (json!({"error": {"code": "other"}}), Some("not logged in")),
+        ];
+        for (answer, expected) in cases {
+            let answer = answer.clone();
+            let (api_url, _) = mock_api(move |_| answer.clone()).await;
+            let state = app_state();
+            let oauth = oauth();
+            let user = User {
+                oauth: &oauth,
+                token: Some(token()),
+                api_url,
+                state: &state,
+            };
+            let result = user.check().await;
+            match expected {
+                None => assert!(result.is_ok()),
+                Some(needle) => {
+                    let error = result.unwrap_err();
+                    assert!(error.contains(needle), "{error}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_page_sends_a_tokenised_edit() {
+        let (api_url, sent) = mock_api(|form| {
+            if autoconfirmed(form) {
+                json!({"query": {"userinfo": {"groups": ["autoconfirmed"]}}})
+            } else if form.get("action").map(String::as_str) == Some("query") {
+                json!({"query": {"tokens": {"csrftoken": "TOKEN+\""}}})
+            } else {
+                json!({"edit": {"result": "Success"}})
+            }
+        })
+        .await;
+        let state = app_state();
+        let oauth = oauth();
+        let user = User {
+            oauth: &oauth,
+            token: Some(token()),
+            api_url,
+            state: &state,
+        };
+        user.edit_page(" Page ", " text ", " summary ", "2020-01-01T00:00:00Z")
+            .await
+            .unwrap();
+        let requests = sent.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        let edit = &requests[2];
+        assert_eq!(edit["action"], "edit");
+        assert_eq!(edit["title"], "Page");
+        assert_eq!(edit["text"], "text");
+        assert_eq!(edit["summary"], "summary");
+        assert_eq!(edit["minor"], "");
+        assert_eq!(edit["token"], "TOKEN+\"");
+        assert_eq!(edit["basetimestamp"], "2020-01-01T00:00:00Z");
+        assert_eq!(edit["format"], "json");
+    }
+
+    #[tokio::test]
+    async fn edit_errors_and_empty_text_are_reported() {
+        let (api_url, sent) = mock_api(|form| {
+            if autoconfirmed(form) {
+                json!({"query": {"userinfo": {"groups": ["autoconfirmed"]}}})
+            } else if form.get("action").map(String::as_str) == Some("query") {
+                json!({"query": {"tokens": {"csrftoken": "TOKEN"}}})
+            } else {
+                json!({"error": {"code": "protectedpage", "info": "Protected"}})
+            }
+        })
+        .await;
+        let state = app_state();
+        let oauth = oauth();
+        let user = User {
+            oauth: &oauth,
+            token: Some(token()),
+            api_url,
+            state: &state,
+        };
+        let error = user.edit_page("P", "   ", "", "").await.unwrap_err();
+        assert_eq!(error, "No text given");
+        assert_eq!(sent.lock().unwrap().len(), 1);
+
+        let error = user.edit_page("P", "T", "", "").await.unwrap_err();
+        assert_eq!(error, "Protected");
+        let requests = sent.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(!requests[3].contains_key("basetimestamp"));
+    }
+
+    #[tokio::test]
+    async fn generic_action_validates_and_sends_actions() {
+        let (api_url, sent) = mock_api(|form| {
+            if autoconfirmed(form) {
+                json!({"query": {"userinfo": {"groups": ["autoconfirmed"]}}})
+            } else if form.get("action").map(String::as_str) == Some("query") {
+                json!({"query": {"tokens": {"csrftoken": "TOKEN"}}})
+            } else if form.get("action").map(String::as_str) == Some("badedit") {
+                json!({"error": {"info": "Bad token"}})
+            } else {
+                json!({"entity": {}})
+            }
+        })
+        .await;
+        let state = app_state();
+        let oauth = oauth();
+        let user = User {
+            oauth: &oauth,
+            token: Some(token()),
+            api_url,
+            state: &state,
+        };
+        assert_eq!(
+            user.generic_action(json!("nope")).await.unwrap_err(),
+            "params must be a JSON object"
+        );
+        let error = user
+            .generic_action(json!({"meta": "info"}))
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("No action in"), "{error}");
+
+        user.generic_action(json!({"action": "wbeditentity", "id": "Q1", "data": {"x": 1}}))
+            .await
+            .unwrap();
+        {
+            let requests = sent.lock().unwrap();
+            assert_eq!(requests.len(), 5);
+            let last = &requests[4];
+            assert_eq!(last["action"], "wbeditentity");
+            assert_eq!(last["id"], "Q1");
+            assert_eq!(last["data"], "{\"x\":1}");
+            assert_eq!(last["bot"], "1");
+            assert_eq!(last["token"], "TOKEN");
+        }
+
+        let error = user
+            .generic_action(json!({"action": "badedit"}))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "Bad token");
+    }
+
+    #[tokio::test]
+    async fn upload_reports_early_errors() {
+        let (api_url, _) = mock_api(|form| {
+            if autoconfirmed(form) {
+                json!({"query": {"userinfo": {"groups": ["autoconfirmed"]}}})
+            } else {
+                json!({"query": {"tokens": {"csrftoken": "TOKEN"}}})
+            }
+        })
+        .await;
+        let state = app_state();
+        let oauth = oauth();
+        let user = User {
+            oauth: &oauth,
+            token: Some(token()),
+            api_url,
+            state: &state,
+        };
+
+        let request = Request {
+            url: "   ".into(),
+            ..Default::default()
+        };
+        let (result, answer) = user.upload(&request).await;
+        assert_eq!(result.unwrap_err(), "No URL given");
+        assert!(answer.is_none());
+
+        let request = Request {
+            url: "https://example.org/a.jpg".into(),
+            newfile: "bad|name".into(),
+            ..Default::default()
+        };
+        let (result, _) = user.upload(&request).await;
+        assert!(result.unwrap_err().starts_with("Invalid file name:"));
+
+        let request = Request {
+            url: "http://127.0.0.1/a.jpg".into(),
+            ..Default::default()
+        };
+        let (result, answer) = user.upload(&request).await;
+        assert!(
+            result
+                .unwrap_err()
+                .starts_with("Could not download the source URL:")
+        );
+        assert!(answer.is_none());
     }
 }

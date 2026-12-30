@@ -118,4 +118,33 @@ mod tests {
             assert!(decode_hex(bad).is_err(), "{bad}");
         }
     }
+
+    #[test]
+    fn cookie_keys_must_be_present_and_64_bytes() {
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        config.cookie_key = Some("00ff".into());
+        assert!(AppState::new(config).is_err());
+        assert!(decode_hex("ff").is_ok());
+
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        config.cookie_key = Some("ab".repeat(64));
+        let state = AppState::new(config).unwrap();
+        let jar = state.cookies(&HeaderMap::new());
+        assert!(jar.get("magpie_auth").is_none());
+    }
+
+    #[test]
+    fn valid_oauth_ini_creates_a_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("oauth.ini");
+        std::fs::write(
+            &ini,
+            "[settings]\nagent = 'Test'\nconsumerKey = \"key\"\nconsumerSecret = secret\n",
+        )
+        .unwrap();
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        config.oauth = ini;
+        let state = AppState::new(config).unwrap();
+        assert!(state.oauth.is_some());
+    }
 }

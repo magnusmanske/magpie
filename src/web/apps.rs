@@ -162,4 +162,28 @@ mod tests {
         assert!(lookup("/%2e%2e/Cargo.toml").is_none());
         assert!(lookup("/no_such_file.js").is_none());
     }
+
+    #[tokio::test]
+    async fn url2commons_form_seeds_description_language_and_flags() {
+        let response = crate::web::test_support::post_form(
+            "/url2commons/",
+            "urls=https%3A%2F%2Fexample.org%2Fa.jpg&desc=Hello&interface_language=de&run=1&simulate=false",
+        )
+        .await;
+        assert_eq!(response.status.as_u16(), 200);
+        assert!(response.body.contains("\"desc\":\"Hello\""));
+        assert!(response.body.contains("\"interface_language\":\"de\""));
+        assert!(response.body.contains("\"run\":true"));
+        assert!(!response.body.contains("\"simulate\""));
+
+        let response = crate::web::test_support::post_form(
+            "/url2commons/",
+            "urls=x&interface_language=+++&simulate=0&run=false",
+        )
+        .await;
+        assert_eq!(response.status.as_u16(), 200);
+        assert!(!response.body.contains("interface_language"));
+        assert!(!response.body.contains("\"simulate\""));
+        assert!(!response.body.contains("\"run\""));
+    }
 }

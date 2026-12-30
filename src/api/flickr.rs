@@ -643,4 +643,84 @@ mod tests {
         assert_eq!(regex.captures("/photo/me/123").unwrap()[1], *"123");
         assert!(regex.captures("/photo/me/not-a-number").is_none());
     }
+
+    #[test]
+    fn failures_have_the_flickr_error_shape() {
+        assert_eq!(
+            flickr_failure("nope"),
+            json!({"stat": "fail", "message": "nope"})
+        );
+    }
+
+    #[test]
+    fn flickr_url_limits_parameters() {
+        let params = |value: Value| flickr_url("flickr.photos.getInfo", "KEY", &value);
+        assert_eq!(params(json!([1])).unwrap_err(), "Invalid Flickr parameters");
+
+        let mut many = serde_json::Map::new();
+        many.insert("method".into(), json!("flickr.photos.getInfo"));
+        for n in 0..32 {
+            many.insert(format!("p{n}"), json!(n));
+        }
+        assert_eq!(
+            params(Value::Object(many)).unwrap_err(),
+            "Too many Flickr parameters"
+        );
+
+        assert_eq!(
+            params(json!({"method": "flickr.photos.getInfo", "x": "a".repeat(2049)})).unwrap_err(),
+            "Flickr parameter x is too long"
+        );
+
+        let url = params(json!({"method": "flickr.photos.getInfo", "flag": true})).unwrap();
+        assert!(url.as_str().contains("flag=true"));
+    }
+
+    #[test]
+    fn owner_and_prefix_helpers_reject_wrong_shapes() {
+        assert!(owner_names(&json!("not an object")).is_empty());
+        let names = owner_names(&json!({"1": ["a", 2, null]}));
+        assert_eq!(names["1"], ["1", "a"]);
+
+        let empty = prefixes(&json!([]), &HashMap::new());
+        assert!(empty.is_empty());
+
+        let owners = owner_names(&json!({}));
+        let batches = prefixes(&json!({"42": [7]}), &owners);
+        assert_eq!(batches.len(), 1);
+        assert!(batches[0].contains(&"/photo/42/7".to_string()));
+        assert!(batches[0].contains(&"/photos/42/7".to_string()));
+    }
+
+    #[test]
+    fn prefixes_are_batched_at_the_limit() {
+        let ids: Vec<Value> = (0..501).map(|id| json!(id)).collect();
+        let batches = prefixes(&json!({"1": ids}), &HashMap::new());
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 1002);
+    }
+
+    #[test]
+    fn placeholders_match_the_value_count() {
+        assert_eq!(placeholders_for(0), "");
+        assert_eq!(placeholders_for(1), "?");
+        assert_eq!(placeholders_for(3), "?,?,?");
+    }
+
+    #[tokio::test]
+    async fn the_key_is_read_from_the_configured_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("flickr.key");
+        std::fs::write(&path, "  ABC123 \n").unwrap();
+        let mut config: crate::config::Config = serde_json::from_str("{}").unwrap();
+        config.flickr_key_file = Some(path);
+        let state = AppState::new(config).unwrap();
+        let response = key(&state);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body = String::from_utf8_lossy(&bytes);
+        assert!(body.contains("\"status\":\"OK\""), "{body}");
+        assert!(body.contains("\"data\":\"ABC123\""), "{body}");
+    }
 }

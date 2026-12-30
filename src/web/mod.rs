@@ -122,14 +122,8 @@ pub(crate) mod test_support {
         pub body: String,
     }
 
-    /// The full router, without OAuth or replicas configured.
-    async fn send(request: Request<Body>) -> TestResponse {
-        let dir = tempfile::tempdir().unwrap();
-        let config: crate::config::Config = serde_json::from_value(serde_json::json!({
-            "oauth": dir.path().join("none.ini"),
-            "replica_credentials": dir.path().join("none.cnf"),
-        }))
-        .unwrap();
+    /// Sends a request to the full router with an explicit configuration.
+    pub async fn send_with(request: Request<Body>, config: crate::config::Config) -> TestResponse {
         let state = AppState::new(config).unwrap();
         let response = router(Arc::new(state)).oneshot(request).await.unwrap();
         let status = response.status();
@@ -142,6 +136,17 @@ pub(crate) mod test_support {
             headers,
             body: String::from_utf8_lossy(&bytes).into_owned(),
         }
+    }
+
+    /// The full router, without OAuth or replicas configured.
+    async fn send(request: Request<Body>) -> TestResponse {
+        let dir = tempfile::tempdir().unwrap();
+        let config: crate::config::Config = serde_json::from_value(serde_json::json!({
+            "oauth": dir.path().join("none.ini"),
+            "replica_credentials": dir.path().join("none.cnf"),
+        }))
+        .unwrap();
+        send_with(request, config).await
     }
 
     pub async fn request(method: &str, uri: &str) -> TestResponse {
@@ -248,5 +253,31 @@ mod tests {
         let response = get("/no_such_tool.php").await;
         assert_eq!(response.status.as_u16(), 404);
         assert!(!response.body.contains("Cargo.toml"));
+    }
+
+    #[test]
+    fn same_origin_needs_a_same_site_signal() {
+        let mut headers = HeaderMap::new();
+        assert!(!SameOrigin::from_headers(&headers).allows());
+
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(SameOrigin::from_headers(&headers).allows());
+
+        headers.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!SameOrigin::from_headers(&headers).allows());
+    }
+
+    #[tokio::test]
+    async fn every_tool_api_alias_reaches_the_shared_api() {
+        for tool in TOOLS {
+            for path in ["api.php", "api"] {
+                let response = get(&format!("/{tool}/{path}?action=authorize")).await;
+                assert_eq!(response.status.as_u16(), 200, "{tool}/{path}");
+                assert!(
+                    response.body.contains("OAuth is not configured"),
+                    "{tool}/{path}"
+                );
+            }
+        }
     }
 }

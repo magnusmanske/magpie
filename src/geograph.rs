@@ -147,4 +147,50 @@ mod tests {
         assert_eq!(api_host("www.geograph.ie"), None);
         assert_eq!(api_host("geo-en.hlipp.de"), None);
     }
+
+    #[tokio::test]
+    async fn the_form_route_validates_like_the_get_route() {
+        let response = crate::web::test_support::post_form(
+            "/geograph2commons/g2c.php",
+            "server=bad&photo_id=1",
+        )
+        .await;
+        assert_eq!(response.status.as_u16(), 400);
+        assert!(response.body.contains("\"main\":false"));
+    }
+
+    #[tokio::test]
+    async fn fetch_reads_only_successful_pages_and_json() {
+        let app = axum::Router::new()
+            .route("/ok", get(|| async { "hello" }))
+            .route("/json", get(|| async { r#"{"id":1}"# }))
+            .route("/badjson", get(|| async { "not json" }))
+            .route("/missing", get(|| async { StatusCode::NOT_FOUND }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let client = client().unwrap();
+        assert_eq!(
+            fetch(&client, &format!("http://{addr}/ok"))
+                .await
+                .as_deref(),
+            Some("hello")
+        );
+        assert_eq!(
+            fetch(&client, &format!("http://{addr}/missing")).await,
+            None
+        );
+        assert!(fetch(&client, "not a url").await.is_none());
+        assert_eq!(
+            fetch_json(&client, &format!("http://{addr}/json")).await,
+            Some(json!({"id": 1}))
+        );
+        assert_eq!(
+            fetch_json(&client, &format!("http://{addr}/badjson")).await,
+            None
+        );
+    }
 }

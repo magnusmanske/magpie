@@ -193,5 +193,49 @@ mod tests {
     fn missing_pages_are_not_errors() {
         assert!(!parse(&json!({"query": {"pages": [{"missing": true}]}})).exists);
         assert!(!parse(&json!({})).exists);
+        assert!(!parse(&json!({"query": {"pages": [{"invalid": true}]}})).exists);
+        assert!(!parse(&json!({"query": {"pages": []}})).exists);
+    }
+
+    #[test]
+    fn revision_content_falls_back_to_the_star_key() {
+        let answer = json!({"query": {"pages": [{
+            "title": "File:X.jpg",
+            "revisions": [{"slots": {"main": {"*": " {{Information}} "}}}]
+        }]}});
+        assert_eq!(parse(&answer).text, "{{Information}}");
+    }
+
+    #[test]
+    fn incomplete_entries_are_ignored() {
+        let answer = json!({"query": {"pages": [{
+            "title": "File:X.jpg",
+            "imageinfo": [{}, "not an object"],
+            "templates": [{"title": "Template:Foo"}, {"no_title": 1}],
+            "categories": "not an array"
+        }]}});
+        let info = parse(&answer);
+        assert!(info.exists);
+        assert_eq!(info.history.len(), 1);
+        assert_eq!(info.history[0].user, "");
+        assert_eq!(info.templates, ["Foo"]);
+        assert!(info.categories.is_empty());
+        assert_eq!(info.size_description(), "");
+        assert_eq!(info.source_url(), None);
+    }
+
+    #[test]
+    fn namespace_prefixes_are_stripped_once() {
+        assert_eq!(namespace_stripped("Template:Foo"), "Foo");
+        assert_eq!(namespace_stripped("Category:Foo:Bar"), "Foo:Bar");
+        assert_eq!(namespace_stripped("Plain"), "Plain");
+    }
+
+    #[tokio::test]
+    async fn unknown_wikis_read_as_missing_pages() {
+        let info = fetch(&reqwest::Client::new(), "X.jpg", "xx", "not-a-project")
+            .await
+            .unwrap();
+        assert!(!info.exists);
     }
 }

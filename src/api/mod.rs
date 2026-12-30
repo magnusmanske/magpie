@@ -278,6 +278,52 @@ fn blocking_warnings(raw: Option<&str>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Config;
+    use crate::web::test_support::{TestResponse, get, send_with};
+    use axum::body::Body;
+    use axum::http::Request as HttpRequest;
+
+    fn oauth_config() -> (tempfile::TempDir, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let ini = dir.path().join("oauth.ini");
+        std::fs::write(
+            &ini,
+            "[settings]\nagent = 'Test'\nconsumerKey = \"key\"\nconsumerSecret = secret\n",
+        )
+        .unwrap();
+        let config = serde_json::from_value(json!({
+            "oauth": ini,
+            "replica_credentials": dir.path().join("none.cnf"),
+        }))
+        .unwrap();
+        (dir, config)
+    }
+
+    fn key_config() -> (tempfile::TempDir, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let key = dir.path().join("flickr.key");
+        std::fs::write(&key, "ABC").unwrap();
+        let config = serde_json::from_value(json!({
+            "oauth": dir.path().join("none.ini"),
+            "replica_credentials": dir.path().join("none.cnf"),
+            "flickr_key_file": key,
+        }))
+        .unwrap();
+        (dir, config)
+    }
+
+    async fn call(
+        config: &Config,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, &str)],
+    ) -> TestResponse {
+        let mut builder = HttpRequest::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        send_with(builder.body(Body::empty()).unwrap(), config.clone()).await
+    }
 
     #[test]
     fn request_fields_default_to_empty() {
@@ -285,6 +331,195 @@ mod tests {
         assert!(request.action.is_none());
         assert!(request.page.is_empty());
         assert!(request.tags.is_empty());
+    }
+
+    #[tokio::test]
+    async fn oauthless_actions_answer_without_a_login() {
+        let response = get("/api.php?action=authorize").await;
+        assert_eq!(response.status.as_u16(), 200);
+        assert!(response.body.contains("OAuth is not configured"));
+
+        let response = get("/api.php?action=logout").await;
+        assert!(response.status.is_redirection());
+        assert_eq!(response.headers["location"], "/");
+
+        let response = get("/api.php?oauth_verifier=v&oauth_token=t").await;
+        assert!(response.body.contains("OAuth is not configured"));
+    }
+
+    #[tokio::test]
+    async fn oauthed_requests_reject_unknown_sites_and_actions() {
+        let (_dir, config) = oauth_config();
+
+        let response = call(
+            &config,
+            "GET",
+            "/api.php?action=checkauth&site=evil.example&botmode=1",
+            &[],
+        )
+        .await;
+        assert_eq!(response.status.as_u16(), 200);
+        assert!(response.body.contains("unknown wiki"), "{}", response.body);
+
+        let response = call(
+            &config,
+            "GET",
+            "/api.php?action=checkauth&site=evil.example",
+            &[],
+        )
+        .await;
+        assert_eq!(response.status.as_u16(), 400);
+
+        let response = call(
+            &config,
+            "GET",
+            "/api.php?action=nope&botmode=1&callback=cb",
+            &[],
+        )
+        .await;
+        assert!(response.body.starts_with("cb("), "{}", response.body);
+        assert!(response.body.contains("Unknown action"));
+
+        let response = call(&config, "GET", "/api.php?action=checkauth&botmode=1", &[]).await;
+        assert!(response.body.contains("You have not authorised"));
+    }
+
+    #[tokio::test]
+    async fn writes_require_same_origin_and_sdc_parses_params() {
+        let (_dir, config) = oauth_config();
+
+        let response = call(
+            &config,
+            "GET",
+            "/api.php?action=setpagetext&page=P&text=T&botmode=1&callback=cb",
+            &[],
+        )
+        .await;
+        assert!(response.body.starts_with("cb("));
+        assert!(response.body.contains("Requests must come from this site"));
+
+        let response = call(
+            &config,
+            "GET",
+            "/api.php?action=setpagetext&page=P&text=T&botmode=1",
+            &[("sec-fetch-site", "same-origin")],
+        )
+        .await;
+        assert!(response.body.contains("You have not authorised"));
+
+        let response = call(
+            &config,
+            "GET",
+            "/api.php?action=sdc&params=notjson&botmode=1",
+            &[("sec-fetch-site", "same-origin")],
+        )
+        .await;
+        assert!(response.body.contains("\"jle\":4"), "{}", response.body);
+        assert!(response.body.contains("\"j\":null"));
+        assert!(response.body.contains("You have not authorised"));
+
+        let params = urlencoding::encode("{}");
+        let response = call(
+            &config,
+            "GET",
+            &format!("/api.php?action=sdc&params={params}&botmode=1"),
+            &[("sec-fetch-site", "same-origin")],
+        )
+        .await;
+        assert!(response.body.contains("\"jle\":0"), "{}", response.body);
+    }
+
+    #[tokio::test]
+    async fn flickr_endpoints_validate_requests_without_calling_flickr() {
+        let (_dir, config) = key_config();
+
+        let response = call(&config, "GET", "/api.php?action=get_flickr_key", &[]).await;
+        assert!(response.body.contains("\"status\":\"OK\""));
+        assert!(response.body.contains("\"data\":\"ABC\""));
+
+        let response = call(
+            &config,
+            "GET",
+            "/api.php?action=flickr_api&params=%7B%7D",
+            &[],
+        )
+        .await;
+        assert!(response.body.contains("Requests must come from this site"));
+
+        let response = call(
+            &config,
+            "GET",
+            "/api.php?action=flickr_api&params=notjson",
+            &[("sec-fetch-site", "same-origin")],
+        )
+        .await;
+        assert!(response.body.contains("Invalid Flickr parameters"));
+
+        let encoded = urlencoding::encode("{\"method\":\"flickr.test.echo\"}");
+        let response = call(
+            &config,
+            "GET",
+            &format!("/api.php?action=flickr_api&params={encoded}"),
+            &[("sec-fetch-site", "same-origin")],
+        )
+        .await;
+        assert!(response.body.contains("Unknown Flickr method"));
+
+        let encoded = urlencoding::encode(r#"{"method":"flickr.photos.getInfo","photo_id":{}}"#);
+        let response = call(
+            &config,
+            "GET",
+            &format!("/api.php?action=flickr_api&params={encoded}"),
+            &[("sec-fetch-site", "same-origin")],
+        )
+        .await;
+        assert!(response.body.contains("Invalid Flickr parameter photo_id"));
+
+        let url = urlencoding::encode("https://live.staticflickr.com/1.jpg");
+        let response = call(
+            &config,
+            "GET",
+            &format!("/api.php?action=flickr_thumb&url={url}"),
+            &[],
+        )
+        .await;
+        assert_eq!(response.status.as_u16(), 403);
+
+        let url = urlencoding::encode("http://live.staticflickr.com/1.jpg");
+        let response = call(
+            &config,
+            "GET",
+            &format!("/api.php?action=flickr_thumb&url={url}"),
+            &[("sec-fetch-site", "same-origin")],
+        )
+        .await;
+        assert_eq!(response.status.as_u16(), 400);
+    }
+
+    #[tokio::test]
+    async fn flickr_checks_handle_bad_input_without_replicas() {
+        let response =
+            get("/api.php?action=check_existing_commons_filenames&filenames=notjson").await;
+        assert!(response.body.contains("Invalid filename list"));
+
+        let response =
+            get("/api.php?action=check_existing_commons_filenames&filenames=%5B%5D").await;
+        assert!(
+            response.body.contains("\"status\":\"OK\""),
+            "{}",
+            response.body
+        );
+        assert!(response.body.contains("\"files\":{}"));
+
+        let response = get("/api.php?action=check_flickr_files_in_commons&data=notjson").await;
+        assert!(response.body.contains("Invalid data"));
+
+        let response = get("/api.php?action=check_flickr_files_in_commons&data=%7B%7D").await;
+        assert!(
+            response
+                .body
+                .contains("The Commons database is unavailable")
+        );
     }
 
     #[test]

@@ -132,4 +132,33 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn unknown_wikis_are_bad_requests() {
+        let error: AppError = UnknownWiki {
+            language: "xx".into(),
+            project: "nope".into(),
+        }
+        .into();
+        let (status, body) = parts(error).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(body.contains("unknown wiki"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn upstream_dependency_errors_are_bad_gateway() {
+        for error in [
+            AppError::from(wikimisc::oauth1::OAuthError::Api {
+                message: "secret".into(),
+            }),
+            AppError::from(wikimisc::wiki_api::WikiApiError::Api {
+                wiki: "commons".into(),
+                message: "secret".into(),
+            }),
+        ] {
+            let (status, body) = parts(error).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert!(!body.contains("secret"), "{body}");
+        }
+    }
 }

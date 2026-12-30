@@ -117,10 +117,16 @@ mod tests {
 
     #[test]
     fn relative_paths_follow_the_config_file() {
-        let (config, dir) = load(r#"{"oauth": "keys/oauth.ini", "replica_credentials": "db.cnf"}"#);
+        let (config, dir) = load(
+            r#"{"oauth": "keys/oauth.ini", "replica_credentials": "db.cnf", "flickr_key_file": "keys/flickr.key"}"#,
+        );
         let config = config.unwrap();
         assert_eq!(config.oauth, dir.path().join("keys/oauth.ini"));
         assert_eq!(config.replica_credentials, dir.path().join("db.cnf"));
+        assert_eq!(
+            config.flickr_key_file,
+            Some(dir.path().join("keys/flickr.key"))
+        );
     }
 
     #[test]
@@ -141,5 +147,18 @@ mod tests {
     #[test]
     fn typos_are_errors() {
         assert!(load(r#"{"cookey_key": "x"}"#).0.is_err());
+    }
+
+    #[test]
+    fn missing_or_broken_files_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.json");
+        let error = Config::load(&missing).unwrap_err().to_string();
+        assert!(error.contains("cannot read config file"), "{error}");
+
+        let broken = dir.path().join("broken.json");
+        std::fs::write(&broken, "{not json").unwrap();
+        let error = Config::load(&broken).unwrap_err().to_string();
+        assert!(error.contains("invalid config file"), "{error}");
     }
 }

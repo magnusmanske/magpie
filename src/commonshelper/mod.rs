@@ -129,5 +129,9 @@ mod tests {
         let bad = get("/commonshelper/translate?image=X.jpg&language=en&project=evil1").await;
         assert_eq!(bad.status.as_u16(), 400);
         assert!(bad.body.contains("Invalid language or project"));
+
+        let bad = get("/commonshelper/translate.php?image=X.jpg&language=en!").await;
+        assert_eq!(bad.status.as_u16(), 400);
+        assert!(bad.body.contains("Invalid language or project"));
     }
 }

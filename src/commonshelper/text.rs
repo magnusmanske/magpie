@@ -1120,4 +1120,149 @@ mod tests {
         assert!(parsed.description.contains("Sonstiges"));
         assert_eq!(parsed.source, "Eigenes Foto");
     }
+
+    #[test]
+    fn german_free_text_handles_every_field() {
+        let parsed = parse_german(
+            "* Beschreibung: Ein Haus\n* Quelle: Eigenes Foto\n* Lizenz: CC-BY-SA 4.0\n\
+             * Datum: 2020-01-02\n* Fotograf: Max Muster\n* Fotograf/Zeichner: Erika\n* Unbekannt: Wert",
+            "vorhandene Quelle",
+            "vorhandene Genehmigung",
+            "vorhandenes Datum",
+            "vorhandener Autor",
+        );
+        assert_eq!(parsed.description, "Ein Haus\n* Unbekannt: Wert");
+        assert!(parsed.source.starts_with("vorhandene Quelle"));
+        assert!(parsed.source.contains("''Eigenes Foto''"));
+        assert!(parsed.permission.starts_with("vorhandene Genehmigung"));
+        assert!(parsed.permission.contains("''CC-BY-SA 4.0''"));
+        assert_eq!(parsed.date, "2020-01-02<br/>\nvorhandenes Datum");
+        assert_eq!(
+            parsed.author,
+            "Erika<br/>\nMax Muster<br/>\nvorhandener Autor"
+        );
+    }
+
+    #[test]
+    fn date_and_line_helpers_handle_empty_sides() {
+        assert_eq!(add_original_date("desc", ""), "desc");
+        assert_eq!(add_original_date("", "orig"), "orig");
+        assert_eq!(add_br("a", ""), "a");
+        assert_eq!(add_br("", ""), "");
+        assert_eq!(add_br(" a ", " b "), "a<br/>\nb");
+    }
+
+    #[test]
+    fn case_insensitive_and_regex_helpers() {
+        assert!(contains_ci("{{PD-Self}}", "pd-self"));
+        assert!(!contains_ci("{{Cc-by}}", "pd"));
+        assert_eq!(replace_ci("aXbxfx", "x", "Y"), "aYbYfY");
+        assert_eq!(replace_ci("A$1B", "$1", "X"), "AXB");
+        assert_eq!(replace_regex("abc123", r"\d+", "N"), "abcN");
+    }
+
+    #[test]
+    fn template_extraction_handles_empty_and_unterminated_bodies() {
+        assert!(extract_template("{{self", "self").is_none());
+        assert!(extract_template("{{self|x", "self").is_none());
+        assert_eq!(
+            extract_template("{{self}}", "self").unwrap().fields.len(),
+            0
+        );
+        let found = extract_template("a {{self2|x|y}} b", "self2").unwrap();
+        assert_eq!(found.fields, ["x", "y"]);
+        assert_eq!(found.before, "a ");
+        assert_eq!(found.after, " b");
+    }
+
+    #[test]
+    fn top_level_fields_keep_nested_pipes() {
+        assert_eq!(split_top_level("a|{{b|c}}|d"), ["a", "{{b|c}}", "d"]);
+        assert_eq!(split_top_level("no pipes"), ["no pipes"]);
+        assert_eq!(split_top_level("a}}b"), ["a}}b"]);
+    }
+
+    #[test]
+    fn self_templates_are_fixed_from_the_text() {
+        let catalog = Catalog::load().unwrap();
+        assert_eq!(
+            fix_self_template(&catalog, "GFDL", "{{GFDL|Selbstgemacht}}"),
+            "GFDL-self"
+        );
+        assert_eq!(
+            fix_self_template(&catalog, "PD", "{{PD|eigenes Foto}}"),
+            "PD-self"
+        );
+        assert_eq!(fix_self_template(&catalog, "PD", "{{PD}}"), "PD");
+        assert_eq!(
+            fix_self_template(&catalog, "CC-BY", "selbstgemacht"),
+            "CC-BY"
+        );
+    }
+
+    #[test]
+    fn good_templates_include_cc_pd_and_listed_names() {
+        let catalog = Catalog::load().unwrap();
+        assert!(is_good_template(&catalog, "CC-BY-SA-4.0"));
+        assert!(is_good_template(&catalog, "PD-self"));
+        assert!(is_good_template(&catalog, "BSD"));
+        assert!(!is_good_template(&catalog, "Foobar"));
+    }
+
+    #[test]
+    fn information_keys_are_mapped_case_insensitively() {
+        let catalog = Catalog::load().unwrap();
+        let mut key = "POPIS".to_string();
+        map_information_key(&catalog, &mut key);
+        assert_eq!(key, "Beschreibung");
+
+        let mut unknown = "Anders".to_string();
+        map_information_key(&catalog, &mut unknown);
+        assert_eq!(unknown, "Anders");
+    }
+
+    #[test]
+    fn finnish_information_keys_are_filled_in() {
+        let mut data: BTreeMap<String, String> = [
+            ("Kuvaus", "K"),
+            ("lähde", "L"),
+            ("Päiväys", "P"),
+            ("tekijänoikeuksien haltija", "T"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect();
+        fix_localized_info_table("fi", &mut data);
+        assert_eq!(data["Beschreibung"], "K");
+        assert_eq!(data["Quelle"], "L");
+        assert_eq!(data["Datum"], "P");
+        assert_eq!(data["Urheber"], "T");
+
+        let mut existing = BTreeMap::from([
+            ("Beschreibung".to_string(), "orig".to_string()),
+            ("Kuvaus".to_string(), "new".to_string()),
+        ]);
+        fix_localized_info_table("fi", &mut existing);
+        assert_eq!(existing["Beschreibung"], "orig");
+
+        let mut other = BTreeMap::from([("Kuvaus".to_string(), "K".to_string())]);
+        fix_localized_info_table("de", &mut other);
+        assert!(!other.contains_key("Beschreibung"));
+    }
+
+    #[test]
+    fn missing_categories_and_namespaces_are_harmless() {
+        assert_eq!(category_links("no cats", "de", "Kategorie"), "");
+        assert_eq!(
+            remove_category_links("no cats", "de", "Kategorie"),
+            "no cats"
+        );
+        let catalog = Catalog::load().unwrap();
+        assert_eq!(
+            remove_image_namespace(&catalog, "image:With:Colon.png"),
+            "With:Colon.png"
+        );
+        assert_eq!(normalise_title("Template:Foo_bar"), "Template:Foo bar");
+        assert_eq!(short_timestamp(""), "");
+    }
 }
