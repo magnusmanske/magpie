@@ -33,6 +33,11 @@ const FLICKR_DOMAINS: &[&str] = &[
 const PREFIX_BATCH: usize = 1000;
 /// `IN (…)` lists per query.
 const NAME_BATCH: usize = 500;
+const PAGE_TITLES_SQL: &str =
+    "SELECT DISTINCT page_title FROM page WHERE page_namespace=6 AND page_title IN ({})";
+const DELETED_TITLES_SQL: &str = "SELECT DISTINCT log_title FROM logging \
+    WHERE log_type='delete' AND log_action='delete' AND log_namespace=6 \
+    AND log_title IN ({})";
 
 static PHOTO_PATH: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"^/photos?/[^/]+/(\d+)(?:/|$)").ok());
@@ -265,8 +270,7 @@ pub async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
     };
     mark_existing(
         &mut conn,
-        "SELECT DISTINCT page_title FROM page \
-         WHERE page_namespace=6 AND page_title IN ({})",
+        PAGE_TITLES_SQL,
         "page_title",
         1,
         &names,
@@ -280,9 +284,7 @@ pub async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
         .collect();
     mark_existing(
         &mut conn,
-        "SELECT DISTINCT log_title FROM logging \
-         WHERE log_type='delete' AND log_action='delete' AND log_namespace=6 \
-         AND log_title IN ({})",
+        DELETED_TITLES_SQL,
         "log_title",
         2,
         &deleted,
