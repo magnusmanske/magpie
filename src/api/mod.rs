@@ -292,15 +292,6 @@ fn blocking_warnings(raw: Option<&str>) -> Vec<String> {
     }
 }
 
-/// The file name on the wiki: as given, or the URL's last part.
-#[cfg(test)]
-fn upload_name(newfile: &str, url: &str) -> String {
-    match newfile.trim() {
-        "" => url.rsplit('/').next().unwrap_or_default().to_string(),
-        name => name.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,14 +319,5 @@ mod tests {
         };
         assert_eq!(request.change_tags(), ["flickr2commons", "ok_tag"]);
         assert!(Request::default().change_tags().is_empty());
-    }
-
-    #[test]
-    fn names_come_from_the_parameter_or_the_url() {
-        assert_eq!(
-            upload_name("New name.jpg", "https://x/a.jpg"),
-            "New name.jpg"
-        );
-        assert_eq!(upload_name("", "https://x/a/b.jpg?x=1"), "b.jpg?x=1");
     }
 }

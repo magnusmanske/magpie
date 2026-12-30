@@ -127,12 +127,11 @@ pub async fn build(
     );
 
     // Date.
+    let first = first_date.get(..10).unwrap_or(&first_date);
+    let last = last_date.get(..10).unwrap_or(&last_date);
     let date = if first_date == last_date {
-        let first = first_date.get(..10).unwrap_or(&first_date);
         format!("{{{{Original upload date|{first}}}}}")
     } else {
-        let first = first_date.get(..10).unwrap_or(&first_date);
-        let last = last_date.get(..10).unwrap_or(&last_date);
         format!("{last} (first version); {first} (last version)")
     };
 
@@ -705,17 +704,16 @@ fn remove_image_namespace(catalog: &Catalog, image: &str) -> String {
     let lower = image.to_lowercase();
     // `File:` is not in the PHP alias list, but accepting it prevents a
     // duplicated namespace ("File:File:…") when users paste a full title.
-    if lower.starts_with("file:") {
+    let has_alias = lower.starts_with("file:")
+        || catalog
+            .common
+            .image_aliases
+            .iter()
+            .any(|alias| lower.starts_with(alias));
+    if has_alias {
         return image
             .split_once(':')
             .map_or_else(|| image.to_string(), |(_, rest)| rest.to_string());
-    }
-    for alias in &catalog.common.image_aliases {
-        if lower.starts_with(alias) {
-            return image
-                .split_once(':')
-                .map_or_else(|| image.to_string(), |(_, rest)| rest.to_string());
-        }
     }
     image.to_string()
 }

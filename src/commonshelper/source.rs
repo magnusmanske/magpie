@@ -63,7 +63,8 @@ pub async fn fetch(
 ) -> Result<SourceInfo, wikimisc::wiki_api::WikiApiError> {
     let wiki = match Wiki::new(language, project) {
         Ok(wiki) => wiki,
-        Err(e) => return Ok(missing(e.to_string())),
+        // The caller reports a missing image itself; keep the result shape.
+        Err(_) => return Ok(SourceInfo::default()),
     };
     let title = format!("File:{image}");
     let params = [
@@ -83,12 +84,6 @@ pub async fn fetch(
     ];
     let answer = wiki_api::api(http, &wiki, &params).await?;
     Ok(parse(&answer))
-}
-
-fn missing(message: String) -> SourceInfo {
-    // The caller reports a missing image itself; keep the result shape.
-    let _ = message;
-    SourceInfo::default()
 }
 
 fn parse(answer: &Value) -> SourceInfo {

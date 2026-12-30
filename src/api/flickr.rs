@@ -256,15 +256,13 @@ pub async fn existing_filenames(state: &AppState, filenames: &str) -> Response {
     let Some(replicas) = state.replicas.as_ref() else {
         return api_fallback(state, names, status).await;
     };
-    let conn = match replicas.conn(&Wiki::commons(), &["page", "logging"]).await {
+    let mut conn = match replicas.conn(&Wiki::commons(), &["page", "logging"]).await {
         Ok(conn) => conn,
         Err(e) => {
             tracing::warn!("replica connection failed: {e:#}");
             return json(json!({"status": "The Commons database is unavailable"}));
         }
     };
-
-    let mut conn = conn;
     for chunk in names.chunks(NAME_BATCH) {
         let sql = format!(
             "SELECT DISTINCT page_title FROM page \
@@ -367,7 +365,7 @@ pub async fn files_in_commons(state: &AppState, data: &str) -> Response {
     };
     let owners = owner_names(&data["owners"]);
     let mut found: BTreeMap<String, String> = BTreeMap::new();
-    let conn = match replicas
+    let mut conn = match replicas
         .conn(&Wiki::commons(), &["page", "externallinks"])
         .await
     {
@@ -377,7 +375,6 @@ pub async fn files_in_commons(state: &AppState, data: &str) -> Response {
             return json(json!({"status": "The Commons database is unavailable"}));
         }
     };
-    let mut conn = conn;
 
     for prefixes in prefixes(&data["files"], &owners) {
         let exact: Vec<String> = prefixes.clone();

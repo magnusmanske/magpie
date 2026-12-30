@@ -40,8 +40,6 @@ struct Request {
     #[serde(default)]
     newname: String,
     #[serde(default)]
-    interface: String,
-    #[serde(default)]
     remove_categories: String,
 }
 
@@ -106,7 +104,6 @@ async fn handler(State(state): State<Arc<AppState>>, Params(request): Params<Req
         Ok(built) => built,
         Err(error) => return bad_request(&error),
     };
-    let _ = request.interface; // Interface localisation is the front-end's job.
     json(json!({
         "error": "OK",
         "text": built.text,
