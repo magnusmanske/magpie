@@ -7,6 +7,7 @@
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, HashMap};
 
 /// `data/common.json`: the broad dictionaries from `common_data.php`.
@@ -72,7 +73,7 @@ impl Catalog {
     }
 }
 
-fn parse<T: for<'de> Deserialize<'de>>(json: &str, name: &str) -> Result<T> {
+fn parse<T: DeserializeOwned>(json: &str, name: &str) -> Result<T> {
     serde_json::from_str(json).with_context(|| format!("invalid data file {name}"))
 }
 

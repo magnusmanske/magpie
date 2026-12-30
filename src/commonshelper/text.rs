@@ -198,10 +198,10 @@ pub async fn build(
         templates = keep;
     }
 
-    for original in templates.clone() {
+    for original in &templates {
         let template = fix_self_template(
             catalog,
-            &catalog.commons_template(language, &original),
+            &catalog.commons_template(language, original),
             &text,
         );
         if catalog.helper.info_templates.contains(&template)
@@ -216,7 +216,7 @@ pub async fn build(
         let title = format!("Template:{}", upper_first(&template));
 
         // The parameters as they stood in the original text.
-        let pattern = ["\\{\\{", &template_pattern(&original), "\\|([^\\}]*)\\}\\}"].concat();
+        let pattern = ["\\{\\{", &template_pattern(original), "\\|([^\\}]*)\\}\\}"].concat();
         let params = Regex::new(&pattern)
             .ok()
             .and_then(|regex| regex.captures(&text))
@@ -235,7 +235,7 @@ pub async fn build(
         }
 
         // Remove every occurrence of the local template from the text.
-        let pattern = ["\\{\\{", &template_pattern(&original), "[^\\}]*\\}\\}"].concat();
+        let pattern = ["\\{\\{", &template_pattern(original), "[^\\}]*\\}\\}"].concat();
         if let Ok(regex) = RegexBuilder::new(&pattern).case_insensitive(true).build() {
             text = regex.replace_all(&text, "").into_owned();
         }
@@ -540,7 +540,7 @@ pub async fn build(
                 Some(language),
             );
             source = add_original_description(&source, data.get("Quelle").map_or("", |s| s), None);
-            date = add_original_description2(&date, data.get("Datum").map_or("", |s| s));
+            date = add_original_date(&date, data.get("Datum").map_or("", |s| s));
             author = format!(
                 "{}.\n{author}",
                 add_original_description("", data.get("Urheber").map_or("", |s| s), None)
@@ -769,7 +769,7 @@ fn add_original_description(desc: &str, orig: &str, language: Option<&str>) -> S
     }
 }
 
-fn add_original_description2(desc: &str, orig: &str) -> String {
+fn add_original_date(desc: &str, orig: &str) -> String {
     let orig = orig.trim();
     if orig.is_empty() {
         return desc.to_string();
@@ -1069,10 +1069,7 @@ mod tests {
             add_original_description("desc", "orig", Some("de")),
             "{{de|orig<br/>\ndesc}}"
         );
-        assert_eq!(
-            add_original_description2("desc", "orig"),
-            "orig<br/>\n(desc)"
-        );
+        assert_eq!(add_original_date("desc", "orig"), "orig<br/>\n(desc)");
         assert_eq!(add_br("a", "b"), "a<br/>\nb");
         assert_eq!(add_br("", "b"), "b");
     }
