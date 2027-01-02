@@ -954,28 +954,31 @@ Magpie.Views.flickr2commons = (function () {
 					if (key) this.owners[key] = key;
 				}
 
-				const jobs = [this.checkProposedCommonsFilenames()];
-				for (const nsid of Object.keys(this.owners)) {
-					jobs.push((async () => {
-						const person = await Magpie.flickr.userInfo(this.apiKey, nsid);
-						if (!person) return;
-						const entry = [nsid];
-						const username = person.username && person.username._content !== undefined
-							? person.username._content : person.username;
-						for (const name of [person.nsid, username, person.path_alias]) {
-							if (typeof name === 'string' && name && !entry.includes(name)) entry.push(name);
+				const ownerIds = Object.keys(this.owners);
+				const hydrateOwner = async (nsid) => {
+					const person = await Magpie.flickr.userInfo(this.apiKey, nsid);
+					if (!person) return;
+					const entry = [nsid];
+					const username = person.username && person.username._content !== undefined
+						? person.username._content : person.username;
+					for (const name of [person.nsid, username, person.path_alias]) {
+						if (typeof name === 'string' && name && !entry.includes(name)) entry.push(name);
+					}
+					this.owners[nsid] = entry;
+					const realname = typeof person.realname === 'object'
+						? person.realname._content : person.realname;
+					if (realname) {
+						for (const file of this.files.filter((candidate) => candidate.owner === nsid)) {
+							this.$set(file, 'owner_realname', realname);
 						}
-						this.owners[nsid] = entry;
-						const realname = typeof person.realname === 'object'
-							? person.realname._content : person.realname;
-						if (realname) {
-							for (const file of this.files.filter((candidate) => candidate.owner === nsid)) {
-								this.$set(file, 'owner_realname', realname);
-							}
-						}
-					})());
-				}
-				await Promise.all(jobs);
+					}
+				};
+				const hydrateOwners = async () => {
+					for (let offset = 0; offset < ownerIds.length; offset += 4) {
+						await Promise.all(ownerIds.slice(offset, offset + 4).map(hydrateOwner));
+					}
+				};
+				await Promise.all([this.checkProposedCommonsFilenames(), hydrateOwners()]);
 				await this.checkFlinfoPreflight();
 				this.checkFlickrFilesOnCommons();
 			},

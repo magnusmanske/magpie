@@ -65,7 +65,13 @@ const FLICKR_METHODS: &[&str] = &[
 ];
 const FLICKR_TIMEOUT: Duration = Duration::from_secs(30);
 const THUMBNAIL_TIMEOUT: Duration = Duration::from_secs(15);
+const FLICKR_RESPONSE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const THUMBNAIL_MAX_BYTES: usize = 10 * 1024 * 1024;
+/// Bounds the paths built from one request's owner and photo lists.
+const MAX_OWNER_NAMES: usize = 8;
+const MAX_OWNER_NAME_LEN: usize = 128;
+const MAX_PHOTO_ID_LEN: usize = 32;
+const MAX_PREFIXES: usize = 200_000;
 
 fn configured_key(state: &AppState) -> Option<String> {
     state
@@ -114,6 +120,9 @@ pub(super) async fn proxy(state: &AppState, raw_params: &str, same_origin: SameO
         Ok(url) => url,
         Err(error) => return json(flickr_failure(error)),
     };
+    let Ok(_slot) = state.upstream_slots.acquire().await else {
+        return json(flickr_failure("The Flickr API proxy is unavailable"));
+    };
     let response = match state.http.get(url).timeout(FLICKR_TIMEOUT).send().await {
         Ok(response) => response,
         Err(error) => return json(flickr_failure(format!("Flickr API failed: {error}"))),
@@ -122,10 +131,19 @@ pub(super) async fn proxy(state: &AppState, raw_params: &str, same_origin: SameO
     if !status.is_success() {
         return json(flickr_failure(format!("Flickr API failed ({status})")));
     }
-    match response.json::<Value>().await {
-        Ok(answer) => json(answer),
-        Err(error) => json(flickr_failure(format!("Invalid Flickr answer: {error}"))),
+    let body = match wikimisc::http::read_body_capped(response, FLICKR_RESPONSE_MAX_BYTES).await {
+        Ok(body) => body,
+        Err(error) => return json(flickr_failure(format!("Invalid Flickr answer: {error}"))),
+    };
+    if serde_json::from_slice::<serde::de::IgnoredAny>(&body).is_err() {
+        return json(flickr_failure("Invalid Flickr answer"));
     }
+    let mut out = (StatusCode::OK, body).into_response();
+    out.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    out
 }
 
 /// `action=flickr_thumb`: proxy a Flickr thumbnail, which the CSP would also
@@ -140,6 +158,9 @@ pub(super) async fn thumbnail(
     }
     let Some(url) = flickr_thumbnail_url(raw_url) else {
         return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Ok(_slot) = state.upstream_slots.acquire().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let mut response = match state
         .download
@@ -398,14 +419,27 @@ pub(super) async fn files_in_commons(state: &AppState, data: &str) -> Response {
         }
     };
 
-    for prefixes in prefixes(&data["files"], &owners) {
-        let exact: Vec<String> = prefixes.clone();
-        let like: Vec<String> = prefixes
+    let mut prefixes = prefix_paths(&data["files"], &owners);
+    let mut total = 0usize;
+    loop {
+        let mut exact = Vec::with_capacity(PREFIX_BATCH);
+        while exact.len() < PREFIX_BATCH {
+            let Some(path) = prefixes.next() else { break };
+            total += 1;
+            if total > MAX_PREFIXES {
+                return json(json!({"status": "Too many Flickr files to check"}));
+            }
+            exact.push(path);
+        }
+        if exact.is_empty() {
+            break;
+        }
+        let like: Vec<String> = exact
             .iter()
             .map(|p| format!("{}/%", escape_like(p)))
             .collect();
         let domain_count = FLICKR_DOMAINS.len();
-        let conditions = vec!["el_to_path LIKE ? ESCAPE '!'"; prefixes.len()].join(" OR ");
+        let conditions = vec!["el_to_path LIKE ? ESCAPE '!'"; exact.len()].join(" OR ");
         let sql = format!(
             "SELECT DISTINCT page_title,el_to_path FROM page,externallinks \
              WHERE page_id=el_from AND page_namespace=6 \
@@ -467,50 +501,108 @@ fn owner_names(owners: &Value) -> HashMap<String, Vec<String>> {
         let mut unique = BTreeSet::new();
         for name in candidates {
             let name = name.trim();
-            if !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c == '/') {
+            if valid_owner(name) {
                 unique.insert(name.to_string());
             }
         }
-        names.insert(nsid.clone(), unique.into_iter().collect());
+        names.insert(
+            nsid.clone(),
+            unique.into_iter().take(MAX_OWNER_NAMES).collect(),
+        );
     }
     names
 }
 
-/// Photo-page path prefixes, in batches.
-fn prefixes(files: &Value, owners: &HashMap<String, Vec<String>>) -> Vec<Vec<String>> {
-    let mut batches = Vec::new();
-    let mut current = Vec::new();
-    let Some(files) = files.as_object() else {
-        return batches;
+fn valid_owner(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_OWNER_NAME_LEN
+        && !name.chars().any(|c| c.is_whitespace() || c == '/')
+}
+
+fn valid_photo_id(value: &Value) -> Option<String> {
+    let id = match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
     };
-    for (nsid, ids) in files {
-        let users = owners
-            .get(nsid)
-            .cloned()
-            .unwrap_or_else(|| vec![nsid.clone()]);
-        for id in ids.as_array().into_iter().flatten() {
-            let id = match id {
-                Value::String(s) => s.clone(),
-                Value::Number(n) => n.to_string(),
-                _ => continue,
-            };
-            if !id.chars().all(|c| c.is_ascii_digit()) || id.is_empty() {
-                continue;
-            }
-            for user in &users {
-                for kind in ["photo", "photos"] {
-                    current.push(format!("/{kind}/{user}/{id}"));
-                    if current.len() >= PREFIX_BATCH {
-                        batches.push(std::mem::take(&mut current));
+    (!id.is_empty() && id.len() <= MAX_PHOTO_ID_LEN && id.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(id)
+}
+
+/// Photo-page path prefixes, generated one at a time so a large or hostile
+/// request cannot amplify a small payload into a huge list of paths.
+fn prefix_paths<'a>(files: &'a Value, owners: &'a HashMap<String, Vec<String>>) -> PrefixPaths<'a> {
+    PrefixPaths {
+        owners,
+        entries: files.as_object().map(|object| object.iter()),
+        ids: None,
+        users: Vec::new(),
+        photo_id: None,
+        user_index: 0,
+        kind_index: 0,
+    }
+}
+
+struct PrefixPaths<'a> {
+    owners: &'a HashMap<String, Vec<String>>,
+    entries: Option<serde_json::map::Iter<'a>>,
+    ids: Option<std::slice::Iter<'a, Value>>,
+    users: Vec<String>,
+    photo_id: Option<String>,
+    user_index: usize,
+    kind_index: usize,
+}
+
+impl Iterator for PrefixPaths<'_> {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        loop {
+            if let Some(id) = self.photo_id.as_deref() {
+                let kind = if self.kind_index == 0 {
+                    "photo"
+                } else {
+                    "photos"
+                };
+                let path = format!("/{kind}/{}/{id}", self.users[self.user_index]);
+                self.kind_index += 1;
+                if self.kind_index == 2 {
+                    self.kind_index = 0;
+                    self.user_index += 1;
+                    if self.user_index >= self.users.len() {
+                        self.photo_id = None;
                     }
                 }
+                return Some(path);
             }
+            if let Some(ids) = self.ids.as_mut() {
+                if let Some(id) = ids.next() {
+                    if let Some(id) = valid_photo_id(id) {
+                        self.photo_id = Some(id);
+                        self.user_index = 0;
+                        self.kind_index = 0;
+                    }
+                    continue;
+                }
+                self.ids = None;
+            }
+            let (nsid, ids) = self.entries.as_mut()?.next()?;
+            let users: Vec<String> = match self.owners.get(nsid) {
+                Some(names) => names
+                    .iter()
+                    .filter(|name| valid_owner(name))
+                    .cloned()
+                    .collect(),
+                None if valid_owner(nsid) => vec![nsid.clone()],
+                None => Vec::new(),
+            };
+            if users.is_empty() {
+                continue;
+            }
+            self.users = users;
+            self.ids = ids.as_array().map(|ids| ids.iter());
         }
     }
-    if !current.is_empty() {
-        batches.push(current);
-    }
-    batches
 }
 
 /// PHP's `ucfirst(str_replace(' ', '_', trim($name)))`.
@@ -619,13 +711,12 @@ mod tests {
     }
 
     #[test]
-    fn prefixes_are_batched_and_use_both_spellings() {
+    fn prefixes_use_both_spellings_and_skip_bad_ids() {
         let owners = owner_names(&json!({"123": ["me"]}));
-        let batches = prefixes(&json!({"123": ["42", "abc"]}), &owners);
-        assert_eq!(batches.len(), 1);
-        assert!(batches[0].contains(&"/photo/me/42".to_string()));
-        assert!(batches[0].contains(&"/photos/123/42".to_string()));
-        assert!(!batches[0].iter().any(|p| p.contains("abc")));
+        let paths: Vec<String> = prefix_paths(&json!({"123": ["42", "abc"]}), &owners).collect();
+        assert!(paths.contains(&"/photo/me/42".to_string()));
+        assert!(paths.contains(&"/photos/123/42".to_string()));
+        assert!(!paths.iter().any(|p| p.contains("abc")));
     }
 
     #[test]
@@ -682,22 +773,45 @@ mod tests {
         let names = owner_names(&json!({"1": ["a", 2, null]}));
         assert_eq!(names["1"], ["1", "a"]);
 
-        let empty = prefixes(&json!([]), &HashMap::new());
+        let empty: Vec<String> = prefix_paths(&json!([]), &HashMap::new()).collect();
         assert!(empty.is_empty());
 
         let owners = owner_names(&json!({}));
-        let batches = prefixes(&json!({"42": [7]}), &owners);
-        assert_eq!(batches.len(), 1);
-        assert!(batches[0].contains(&"/photo/42/7".to_string()));
-        assert!(batches[0].contains(&"/photos/42/7".to_string()));
+        let paths: Vec<String> = prefix_paths(&json!({"42": [7]}), &owners).collect();
+        assert!(paths.contains(&"/photo/42/7".to_string()));
+        assert!(paths.contains(&"/photos/42/7".to_string()));
     }
 
     #[test]
-    fn prefixes_are_batched_at_the_limit() {
+    fn prefixes_are_generated_lazily() {
         let ids: Vec<Value> = (0..501).map(|id| json!(id)).collect();
-        let batches = prefixes(&json!({"1": ids}), &HashMap::new());
-        assert_eq!(batches.len(), 2);
-        assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 1002);
+        let paths: Vec<String> = prefix_paths(&json!({"1": ids}), &HashMap::new()).collect();
+        assert_eq!(paths.len(), 1002);
+    }
+
+    #[test]
+    fn hostile_owner_and_id_lists_are_bounded() {
+        let long_name = "a".repeat(MAX_OWNER_NAME_LEN + 1);
+        let long_id = "1".repeat(MAX_PHOTO_ID_LEN + 1);
+        let owners = owner_names(&json!({"u": [long_name, "ok"]}));
+        assert_eq!(owners["u"], ["ok", "u"]);
+        let paths: Vec<String> = prefix_paths(&json!({"u": [long_id, "42"]}), &owners).collect();
+        assert_eq!(
+            paths,
+            [
+                "/photo/ok/42",
+                "/photos/ok/42",
+                "/photo/u/42",
+                "/photos/u/42"
+            ]
+        );
+
+        let names: Vec<String> = (0..20).map(|i| format!("n{i}")).collect();
+        let owners = owner_names(&json!({"u": names}));
+        assert_eq!(owners["u"].len(), MAX_OWNER_NAMES);
+
+        let empty = HashMap::from([("x".to_string(), Vec::new())]);
+        assert!(prefix_paths(&json!({"x": ["1"]}), &empty).next().is_none());
     }
 
     #[test]

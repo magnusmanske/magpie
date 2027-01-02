@@ -55,6 +55,11 @@ async fn handler(State(state): State<Arc<AppState>>, Params(request): Params<Req
     if image.is_empty() {
         return bad_request("No image name given");
     }
+    // File names cannot contain pipes; rejecting them also keeps one title
+    // from injecting several into the source wiki's API query.
+    if image.contains('|') || image.len() > 255 {
+        return bad_request("Invalid image name");
+    }
     if !language
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
@@ -133,5 +138,9 @@ mod tests {
         let bad = get("/commonshelper/translate.php?image=X.jpg&language=en!").await;
         assert_eq!(bad.status.as_u16(), 400);
         assert!(bad.body.contains("Invalid language or project"));
+
+        let bad = get("/commonshelper/translate?image=A.jpg%7CB.jpg").await;
+        assert_eq!(bad.status.as_u16(), 400);
+        assert!(bad.body.contains("Invalid image name"));
     }
 }

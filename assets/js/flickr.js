@@ -5,6 +5,7 @@ window.Magpie = window.Magpie || {};
 Magpie.flickr = (function () {
 	const FLINFO = 'https://fist.toolforge.org/file_candidates/flinfo_proxy.php';
 	const FLICKR_EXTRAS = 'description,license,date_taken,geo,tags,media,url_o,url_l,url_m,url_q,url_s,path_alias,original_format';
+	const SEARCH_PAGE_CONCURRENCY = 4;
 
 	/* Flickr licence IDs accepted on Commons: */
 	const FREE_LICENSE_IDS = new Set(['4', '5', '7', '8', '9', '10', '11', '12']);
@@ -291,13 +292,16 @@ Magpie.flickr = (function () {
 			if (onProgress) onProgress({ page: 1, pages: first.pages, so_far: results.length });
 
 			if (!first.done && first.pages > 1) {
-				const remaining = [];
-				for (let page = 2; page <= first.pages; page++) remaining.push(page);
-				await Promise.all(remaining.map(async (page) => {
-					if (results.length >= limit) return;
-					await fetchPage(page);
-					if (onProgress) onProgress({ page: page, pages: first.pages, so_far: results.length });
-				}));
+				let nextPage = 2;
+				const worker = async () => {
+					while (nextPage <= first.pages && results.length < limit) {
+						const page = nextPage++;
+						await fetchPage(page);
+						if (onProgress) onProgress({ page: page, pages: first.pages, so_far: results.length });
+					}
+				};
+				const workers = Math.min(SEARCH_PAGE_CONCURRENCY, first.pages - 1);
+				await Promise.all(Array.from({ length: workers }, () => worker()));
 			}
 
 			results.skipped_non_free = skippedNonFree;

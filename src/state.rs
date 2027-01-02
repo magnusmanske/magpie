@@ -7,8 +7,13 @@ use axum_extra::extract::PrivateCookieJar;
 use axum_extra::extract::cookie::Key;
 use mediawiki_upload::wikimedia::CommonsClient;
 use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
 use wikimisc::oauth1::{Consumer, OAuth};
 use wikimisc::replicas::Replicas;
+
+/// How many proxied upstream responses may be buffered at the same time.
+const UPSTREAM_CONCURRENCY: usize = 16;
 
 /// Sent with every outbound request, per the Wikimedia User-Agent policy.
 pub const USER_AGENT: &str = wikimisc::user_agent!(
@@ -34,6 +39,8 @@ pub struct AppState {
     pub oauth: Option<OAuth>,
     /// The CommonsHelper dictionaries, parsed once at start-up.
     pub helper: crate::commonshelper::Catalog,
+    /// Keeps bursts of proxied responses from exhausting the memory limit.
+    pub upstream_slots: Arc<Semaphore>,
 }
 
 impl AppState {
@@ -70,6 +77,7 @@ impl AppState {
             download,
             http,
             config,
+            upstream_slots: Arc::new(Semaphore::new(UPSTREAM_CONCURRENCY)),
         })
     }
 
